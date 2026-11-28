@@ -136,6 +136,23 @@ public class DirZip {
         return null;
     }
 
+    /**
+     * 只取目录名（不含路径），用于给打包出来的 zip 起名：
+     * 「照片.zip」比「folder-1712345678901.zip」对接收方友好得多，
+     * 而且系统解压出来的顶层目录名也就对上了。
+     */
+    public static String rootName(Context ctx, Uri treeUri) {
+        try {
+            ContentResolver cr = ctx.getContentResolver();
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            String n = queryName(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId));
+            if (n == null || n.length() == 0) return "folder";
+            return safe(n);
+        } catch (Throwable t) {
+            return "folder";
+        }
+    }
+
     /** zip 条目里不能出现路径分隔符穿越，也不能有控制字符 */
     private static String safe(String n) {
         StringBuilder sb = new StringBuilder();

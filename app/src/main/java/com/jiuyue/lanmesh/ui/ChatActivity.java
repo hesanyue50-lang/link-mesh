@@ -3,6 +3,7 @@ package com.jiuyue.lanmesh.ui;
 import android.Manifest;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -67,6 +68,48 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
     private TextView status;
 
     private String pendingMime;
+
+    // ---------------- 多文件串行发送队列 ----------------
+    // 一次连接上同一时刻只能跑一个文件（对端也是"单文件会话"），所以多选之后
+    // 必须排队发：并发会各开一个 socket 抢同一个对端，进度互相打架、还容易触发
+    // 对端的接收会话互踢。
+    private final java.util.ArrayDeque<SendItem> sendQueue = new java.util.ArrayDeque<SendItem>();
+    private boolean queueBusy = false;
+    private int queueTotal = 0;
+    private int queueDone = 0;
+    /** 正在传输的那条文件消息：它进入终态（完成/失败/取消）后队列才继续下一个 */
+    private String activeQueueFileId = null;
+    private ChatMessage activeQueueMsg = null;
+    private final android.os.Handler queueHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable queueTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!queueBusy) return;
+            ChatMessage m = activeQueueMsg;
+            if (m != null && isTerminal(m.status)) {
+                finishQueueItem();
+                return;
+            }
+            queueHandler.postDelayed(this, 1200);
+        }
+    };
+
+    /** 队列里的一项：uri 或本地路径至少有一个可用（系统分享进来的临时文件只有路径）。 */
+    private static final class SendItem {
+        final Uri uri;
+        final String name;
+        final long size;
+        final String path;
+
+        SendItem(Uri uri, String name, long size, String path) {
+            this.uri = uri;
+            this.name = name;
+            this.size = size;
+            this.path = path;
+        }
+    }
+
     private final Queue<NetService.TrustRequest> trustQueue = new LinkedList<NetService.TrustRequest>();
     private boolean trustShowing = false;
 
@@ -122,7 +165,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             listView.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    sendQueued(queued, 0);
+                    sendQueued(queued);
                 }
             }, 700);
         }
@@ -212,12 +255,32 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         super.onPause();
     }
 
+    @Override
+    protected void onDestroy() {
+        // 退出会话页就别再"接着发下一个"了：队列是页面级状态，
+        // 保留下来只会在看不见的地方继续发（用户以为已经取消）。
+        queueHandler.removeCallbacks(queueTick);
+        sendQueue.clear();
+        queueBusy = false;
+        queueTotal = 0;
+        queueDone = 0;
+        activeQueueFileId = null;
+        activeQueueMsg = null;
+        super.onDestroy();
+    }
+
     private void updateStatus() {
         if (status == null) return;
         boolean online = peer != null && peer.isOnline(System.currentTimeMillis());
         String mode = online ? getString(R.string.status_direct) : getString(R.string.status_offline);
         String id = peer == null ? "--------" : peer.shortId();
-        status.setText(mode + "  " + id + (peer != null && peer.trusted ? "" : "  ·  未信任"));
+        String line = mode + "  " + id + (peer != null && peer.trusted ? "" : "  ·  未信任");
+        if (queueTotal > 0) {
+            // 多选之后用户需要知道"还有几个在后面"：第几个/共几个
+            int cur = Math.min(queueDone + 1, queueTotal);
+            line = "队列 " + cur + "/" + queueTotal + "  ·  " + line;
+        }
+        status.setText(line);
         status.setTextColor(getResources().getColor(online ? R.color.accent : R.color.text_faint));
         if (peer != null) {
             ((TextView) findViewById(R.id.tv_peer_name)).setText(peer.displayName());
@@ -285,9 +348,9 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
 
     private void showAttachSheet() {
         Ui.sheet(this, new String[]{
-                getString(R.string.pick_file),
-                getString(R.string.pick_image),
-                "打包发送文件夹",
+                "选择文件（可多选）",
+                "选择图片（可多选）",
+                "发送文件夹（自动打包）",
                 "发送本应用安装包"
         }, new Ui.OnClick[]{
                 new Ui.OnClick() {
@@ -337,10 +400,13 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
     private void launchPicker(String mime, int req) {
         // ACTION_OPEN_DOCUMENT（SAF）能列出全部文件；部分 ROM 的 GET_CONTENT
         // 会过滤掉无 MIME/未知类型的文件，导致"只能选一部分"。
+        // EXTRA_ALLOW_MULTIPLE 打开多选：选中多个时结果放在 ClipData 里，
+        // 只有单选时 getData() 才有值（两个都要读）。
         try {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType(mime);
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             startActivityForResult(i, req);
@@ -351,6 +417,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             Intent i = new Intent(Intent.ACTION_GET_CONTENT);
             i.setType(mime);
             i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             startActivityForResult(Intent.createChooser(i, getString(R.string.pick_file)), req);
         } catch (ActivityNotFoundException e) {
             Ui.alert(this, getString(R.string.pick_file), "系统没有文件选择器", getString(R.string.know), null);
@@ -382,8 +449,27 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             return;
         }
         if (requestCode != REQ_PICK_FILE && requestCode != REQ_PICK_IMAGE) return;
-        Uri uri = data.getData();
-        if (uri == null) return;
+        // 多选时 URIs 在 ClipData 里；单选（或选择器不支持多选）时只有 getData()
+        java.util.ArrayList<SendItem> picked = new java.util.ArrayList<SendItem>();
+        ClipData clip = data.getClipData();
+        if (clip != null && clip.getItemCount() > 0) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                ClipData.Item it = clip.getItemAt(i);
+                Uri u = it == null ? null : it.getUri();
+                if (u == null) continue;
+                SendItem si = metaOf(u);
+                if (si != null) picked.add(si);
+            }
+        } else if (data.getData() != null) {
+            SendItem si = metaOf(data.getData());
+            if (si != null) picked.add(si);
+        }
+        if (picked.isEmpty()) return;
+        enqueue(picked);
+    }
+
+    /** 从 content:// 读出显示名和大小；读不到大小就返回 0，由发送端提示换文件。 */
+    private SendItem metaOf(Uri uri) {
         String name = null;
         long size = 0;
         Cursor c = null;
@@ -407,16 +493,84 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         if (name == null) name = "file-" + System.currentTimeMillis();
         if (size <= 0) {
             // 少数 ContentProvider 不返回 SIZE：读取流长度兜底，无法取得则置 0 后由发送端报错
+            java.io.InputStream in = null;
             try {
-                java.io.InputStream in = getContentResolver().openInputStream(uri);
-                if (in != null) {
-                    size = in.available();
-                    in.close();
-                }
+                in = getContentResolver().openInputStream(uri);
+                if (in != null) size = in.available();
             } catch (Throwable ignored) {
+            } finally {
+                try {
+                    if (in != null) in.close();
+                } catch (Throwable ignored) {
+                }
             }
         }
-        sendFile(uri, name, size);
+        return new SendItem(uri, name, size, null);
+    }
+
+    // ---------------- 串行发送队列 ----------------
+
+    /** 把一批文件排进队列。串行发送，前一个进终态（完成/失败/取消）再发下一个。 */
+    private void enqueue(java.util.List<SendItem> items) {
+        if (items == null || items.isEmpty() || peer == null) return;
+        for (SendItem it : items) sendQueue.addLast(it);
+        queueTotal += items.size();
+        if (items.size() > 1) {
+            Ui.toast(this, "已加入 " + items.size() + " 个文件，将依次发送");
+        }
+        pumpQueue();
+    }
+
+    private void pumpQueue() {
+        if (queueBusy || peer == null) return;
+        SendItem it = sendQueue.pollFirst();
+        if (it == null) {
+            int done = queueDone;
+            queueTotal = 0;
+            queueDone = 0;
+            activeQueueFileId = null;
+            updateStatus();
+            if (done > 1) Ui.toast(this, "队列已发完，共 " + done + " 个文件");
+            return;
+        }
+        queueBusy = true;
+        activeQueueFileId = null;
+        updateStatus();
+        ChatMessage m = sendFile(it.uri, it.name, it.size, it.path);
+        if (m == null || isTerminal(m.status)) {
+            // 这一项根本没开始（读不到大小）或者立刻失败：直接跳到下一个
+            finishQueueItem();
+            return;
+        }
+        activeQueueFileId = m.fileId;
+        activeQueueMsg = m;
+        // 兜底轮询：会话页被切到后台时 Bus 事件会被丢掉（onPause 里 unregister），
+        // 只靠事件会让队列在后台永远卡在第一个文件上。
+        queueHandler.removeCallbacks(queueTick);
+        queueHandler.postDelayed(queueTick, 1200);
+    }
+
+    /** 一项结束：计数 + 解锁 + 接着发下一个（必须回主线程，队列里会碰 UI）。 */
+    private void finishQueueItem() {
+        if (!queueBusy) return; // 事件和轮询可能都到一次，只结算一次
+        queueBusy = false;
+        activeQueueFileId = null;
+        activeQueueMsg = null;
+        queueHandler.removeCallbacks(queueTick);
+        queueDone++;
+        updateStatus();
+        queueHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                pumpQueue();
+            }
+        });
+    }
+
+    private static boolean isTerminal(String st) {
+        return ChatMessage.ST_DONE.equals(st)
+                || ChatMessage.ST_FAILED.equals(st)
+                || ChatMessage.ST_CANCELLED.equals(st);
     }
 
     private void pickDir() {
@@ -435,7 +589,11 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
      */
     private void packDirAndSend(final Uri tree) {
         if (peer == null) return;
-        Ui.toast(this, "正在打包文件夹…");
+        // zip 用目录名命名（报告.zip 而不是 folder-1712345678.zip），
+        // 接收方解压后顶层目录名也就对上了。
+        final String base = com.jiuyue.lanmesh.core.DirZip.rootName(this, tree);
+        final String zipName = base + ".zip";
+        Ui.toast(this, "正在打包「" + base + "」…");
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -452,10 +610,31 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
                         }
                     }
                 }
+                // 磁盘上带时间戳是为了同名文件夹打包两次不互相覆盖；
+                // 发送时用的名字是 zipName（干净的那个）。
                 final java.io.File zip = new java.io.File(tmp,
-                        "folder-" + System.currentTimeMillis() + ".zip");
+                        base + "-" + System.currentTimeMillis() + ".zip");
+                // 打包可能几十秒到几分钟，进度直接写在标题下的状态行里：
+                // 用 toast 会连刷十几条，状态行是同一个位置持续更新。
+                final long[] lastUi = new long[]{0};
+                com.jiuyue.lanmesh.core.DirZip.Progress cb =
+                        new com.jiuyue.lanmesh.core.DirZip.Progress() {
+                            @Override
+                            public void onProgress(long bytes, String name) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastUi[0] < 400) return;
+                                lastUi[0] = now;
+                                final String txt = "正在打包 " + Util.humanSize(bytes);
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (status != null) status.setText(txt);
+                                    }
+                                });
+                            }
+                        };
                 try {
-                    com.jiuyue.lanmesh.core.DirZip.pack(ChatActivity.this, tree, zip, null);
+                    com.jiuyue.lanmesh.core.DirZip.pack(ChatActivity.this, tree, zip, cb);
                 } catch (Throwable t) {
                     try {
                         zip.delete();
@@ -464,6 +643,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            updateStatus();
                             Ui.toast(ChatActivity.this, "打包失败，换一个文件夹试试");
                         }
                     });
@@ -472,45 +652,61 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        updateStatus();
                         if (zip.length() <= 0) {
-                            Ui.toast(ChatActivity.this, "这个文件夹是空的");
+                            Ui.toast(ChatActivity.this, "这个文件夹是空的（或没有可读文件）");
+                            try {
+                                zip.delete();
+                            } catch (Throwable ignored) {
+                            }
                             return;
                         }
-                        sendFile(Uri.fromFile(zip), zip.getName(), zip.length(), zip.getAbsolutePath());
+                        Ui.toast(ChatActivity.this, "打包完成 " + Util.humanSize(zip.length())
+                                + "，开始发送");
+                        java.util.ArrayList<SendItem> one = new java.util.ArrayList<SendItem>();
+                        one.add(new SendItem(Uri.fromFile(zip), zipName,
+                                zip.length(), zip.getAbsolutePath()));
+                        enqueue(one);
                     }
                 });
             }
         }, "lanmesh-dirpack").start();
     }
 
-    /** 一次分享多个文件时串行发，中间留间隔让上一笔把连接让出来。 */
-    private void sendQueued(final java.util.ArrayList<String> list, final int idx) {
-        if (idx < 0 || idx >= list.size()) return;
-        java.io.File f = new java.io.File(list.get(idx));
-        if (f.exists() && f.length() > 0) {
-            sendFile(Uri.fromFile(f), f.getName(), f.length(), f.getAbsolutePath());
+    /**
+     * 系统分享进来的一批文件（ACTION_SEND_MULTIPLE 落成的本地临时文件）：
+     * 走同一条串行队列。原来的做法是每 600ms 硬发一个，大文件会两个一起传、
+     * 互相抢连接，第一个还没传完第二个就开了新 socket。
+     */
+    private void sendQueued(java.util.ArrayList<String> list) {
+        if (list == null || list.isEmpty()) return;
+        java.util.ArrayList<SendItem> items = new java.util.ArrayList<SendItem>();
+        for (String p : list) {
+            if (p == null || p.length() == 0) continue;
+            java.io.File f = new java.io.File(p);
+            if (!f.isFile() || f.length() <= 0) continue;
+            items.add(new SendItem(Uri.fromFile(f), f.getName(), f.length(), f.getAbsolutePath()));
         }
-        if (idx + 1 < list.size()) {
-            listView.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    sendQueued(list, idx + 1);
-                }
-            }, 600);
-        }
+        enqueue(items);
     }
 
-    private void sendFile(Uri uri, String name, long size) {
-        sendFile(uri, name, size, null);
+    private ChatMessage sendFile(Uri uri, String name, long size) {
+        return sendFile(uri, name, size, null);
     }
 
-    private void sendFile(Uri uri, String name, long size, String localPath) {
-        if (peer == null) return;
+    /**
+     * 落一条 sending 消息并交给传输层。
+     *
+     * @return 新建的消息（可能已经是终态）；读不到大小/没有目标时返回 null，
+     * 让调用方（发送队列）知道"这一项没开始"。
+     */
+    private ChatMessage sendFile(Uri uri, String name, long size, String localPath) {
+        if (peer == null) return null;
         if (size <= 0) {
             Ui.alert(this, getString(R.string.pick_file),
                     "无法读取文件大小，请换一个文件或使用系统文件管理器分享到本应用",
                     getString(R.string.know), null);
-            return;
+            return null;
         }
         ChatMessage m = new ChatMessage();
         m.peerDeviceId = peer.deviceId;
@@ -532,7 +728,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             m.error = "服务未启动";
             core.messages.update(m);
             adapter.update(m);
-            return;
+            return m;
         }
 
         // 用户选了公共保存目录时，先把文件复制一份过去，再从公共目录发送。
@@ -571,9 +767,10 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
                     });
                 }
             }, "lanmesh-copy-public").start();
-            return;
+            return m;
         }
         s.sendFile(peer, m, uri, localPath);
+        return m;
     }
 
     private void openFile(ChatMessage m) {
@@ -1066,6 +1263,11 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             ChatMessage m = (ChatMessage) payload;
             if (peer != null && peer.deviceId.equals(m.peerDeviceId)) {
                 adapter.update(m);
+            }
+            // 队头那条进入终态（完成 / 失败 / 取消）才放行下一个文件。
+            // 暂停不算终态：用户暂停就是要它停在那里，队列整体跟着停。
+            if (m.fileId != null && m.fileId.equals(activeQueueFileId) && isTerminal(m.status)) {
+                finishQueueItem();
             }
         } else if (Bus.PEERS_CHANGED.equals(type) || Bus.PEER_UPDATED.equals(type)) {
             Peer fresh = core.peers.get(peerId);

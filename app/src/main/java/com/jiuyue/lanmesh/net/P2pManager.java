@@ -140,15 +140,82 @@ public class P2pManager {
         return ok;
     }
 
-    /** 通过 DataChannel 发送文件：16KB 分块 + SHA-256 校验 + 背压。 */
-    public void sendFile(final android.net.Uri uri, final String name, final long size) {
+    /** 一个待发文件（ContentResolver 能读到的 uri 即可，file:// 也支持）。 */
+    public static final class P2pFile {
+        public final android.net.Uri uri;
+        public final String name;
+        public final long size;
+
+        public P2pFile(android.net.Uri uri, String name, long size) {
+            this.uri = uri;
+            this.name = name;
+            this.size = size;
+        }
+    }
+
+    // DataChannel 只有一条，接收端同一时刻也只维护一个接收会话（新的 FILE_OFFER
+    // 会 closeReceive 掉上一个），所以多选必须串行排队：并发会互相踢掉会话。
+    private final java.util.ArrayDeque<P2pFile> fileQueue = new java.util.ArrayDeque<P2pFile>();
+    private boolean fileQueueRunning = false;
+
+    /** 兼容旧调用：单个文件也进队列（同一时刻只发一个）。 */
+    public void sendFile(android.net.Uri uri, String name, long size) {
+        java.util.ArrayList<P2pFile> one = new java.util.ArrayList<P2pFile>();
+        one.add(new P2pFile(uri, name, size));
+        sendFiles(one);
+    }
+
+    /** 批量发送：逐个串行，前一个等到对方的 FILE_RESULT 才发下一个。 */
+    public void sendFiles(final java.util.List<P2pFile> files) {
+        if (files == null || files.isEmpty()) return;
         if (!isConnected()) {
             Bus.toast("P2P 尚未连接");
             return;
         }
+        int added = 0;
+        synchronized (fileQueue) {
+            for (P2pFile f : files) {
+                if (f != null && f.uri != null && f.size > 0) {
+                    fileQueue.addLast(f);
+                    added++;
+                }
+            }
+            if (added == 0) return;
+            if (fileQueueRunning) {
+                Bus.post(Bus.P2P_LOG, "已加入队列，还有 " + fileQueue.size() + " 个待发");
+                return;
+            }
+            fileQueueRunning = true;
+        }
+        if (added > 1) Bus.post(Bus.P2P_LOG, "开始发送 " + added + " 个文件（依次发送）");
         new Thread(new Runnable() {
             @Override
             public void run() {
+                while (true) {
+                    final P2pFile f;
+                    synchronized (fileQueue) {
+                        f = fileQueue.pollFirst();
+                        if (f == null) {
+                            fileQueueRunning = false;
+                            return;
+                        }
+                    }
+                    try {
+                        sendFileNow(f);
+                    } catch (Throwable t) {
+                        // 一个文件失败不能拖垮整条队列
+                        Bus.post(Bus.P2P_LOG, "发送失败：" + t.getMessage());
+                    }
+                }
+            }
+        }, "p2p-send-queue").start();
+    }
+
+    /** 通过 DataChannel 发送文件：16KB 分块 + SHA-256 校验 + 背压。 */
+    private void sendFileNow(final P2pFile file) {
+                final android.net.Uri uri = file.uri;
+                final String name = file.name;
+                final long size = file.size;
                 java.io.InputStream in = null;
                 final WebRtcSession s = session;
                 if (s == null) {
@@ -245,8 +312,6 @@ public class P2pManager {
                 } finally {
                     try { if (in != null) in.close(); } catch (Throwable ignored) {}
                 }
-            }
-        }, "p2p-send").start();
     }
 
     /** 把当前链路信息（直连/P2P、RTT、收发字节）写进日志。 */

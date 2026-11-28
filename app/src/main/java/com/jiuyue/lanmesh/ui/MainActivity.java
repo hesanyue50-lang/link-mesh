@@ -52,6 +52,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private static final int REQ_SCAN_JOIN = 4301;
     private static final int REQ_TREE = 4401;
     private static final int REQ_P2P_FILE = 4402;
+    /** P2P 页：选文件夹（打包后走普通文件通道） */
+    private static final int REQ_P2P_DIR = 4403;
     private static final int REQ_SCAN_ANSWER = 4302;
     /** 扫"局域网直连"二维码 */
     private static final int REQ_SCAN_LAN = 4503;
@@ -603,16 +605,23 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     Ui.toast(MainActivity.this, "P2P 尚未连接");
                     return;
                 }
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                try {
-                    startActivityForResult(Intent.createChooser(i, "选择要发送的文件"), REQ_P2P_FILE);
-                } catch (Throwable t) {
-                    Ui.toast(MainActivity.this, "没有可用的文件选择器");
-                }
+                Ui.sheet(MainActivity.this, new String[]{
+                        "选择文件（可多选）",
+                        "发送文件夹（自动打包）"
+                }, new Ui.OnClick[]{
+                        new Ui.OnClick() {
+                            @Override
+                            public void onClick() {
+                                pickP2pFiles();
+                            }
+                        },
+                        new Ui.OnClick() {
+                            @Override
+                            public void onClick() {
+                                pickP2pDir();
+                            }
+                        }
+                });
             }
         });
         btnP2pSend.setOnClickListener(new View.OnClickListener() {
@@ -634,6 +643,110 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         });
         Ui.pressable(tvP2pRetry);
         updateP2pHint();
+    }
+
+    // ---------------- P2P 发送文件 / 文件夹 ----------------
+
+    /** P2P 文件选择：ACTION_OPEN_DOCUMENT + EXTRA_ALLOW_MULTIPLE，可一次选多个。 */
+    private void pickP2pFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(Intent.createChooser(i, "选择要发送的文件（可多选）"), REQ_P2P_FILE);
+        } catch (Throwable t) {
+            Ui.toast(this, "没有可用的文件选择器");
+        }
+    }
+
+    /** 文件夹走打包：接收端拿到的还是普通文件，老版本对端也能收。 */
+    private void pickP2pDir() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(Intent.createChooser(i, "选择要发送的文件夹"), REQ_P2P_DIR);
+        } catch (Throwable t) {
+            Ui.toast(this, "这个系统没有文件夹选择器");
+        }
+    }
+
+    /** 多选结果在 ClipData 里；单选（或不支持多选的选择器）只有 getData()。 */
+    private java.util.ArrayList<android.net.Uri> pickedUris(Intent data) {
+        java.util.ArrayList<android.net.Uri> out = new java.util.ArrayList<android.net.Uri>();
+        if (data == null) return out;
+        android.content.ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                android.content.ClipData.Item it = clip.getItemAt(i);
+                if (it != null && it.getUri() != null) out.add(it.getUri());
+            }
+        } else if (data.getData() != null) {
+            out.add(data.getData());
+        }
+        return out;
+    }
+
+    /** 文件夹打包（后台线程）→ 打包完成当普通文件排队发送。 */
+    private void packP2pDirAndSend(final android.net.Uri tree) {
+        final String base = com.jiuyue.lanmesh.core.DirZip.rootName(this, tree);
+        Ui.toast(this, "正在打包「" + base + "」…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.io.File tmp = new java.io.File(getCacheDir(), "dirpack");
+                if (!tmp.exists()) tmp.mkdirs();
+                java.io.File[] olds = tmp.listFiles();
+                if (olds != null) {
+                    long cutoff = System.currentTimeMillis() - 24L * 3600 * 1000;
+                    for (java.io.File o : olds) {
+                        try {
+                            if (o.lastModified() < cutoff) o.delete();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                final java.io.File zip = new java.io.File(tmp,
+                        base + "-" + System.currentTimeMillis() + ".zip");
+                try {
+                    com.jiuyue.lanmesh.core.DirZip.pack(MainActivity.this, tree, zip, null);
+                } catch (Throwable t) {
+                    try {
+                        zip.delete();
+                    } catch (Throwable ignored) {
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, "打包失败，换一个文件夹试试");
+                        }
+                    });
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (zip.length() <= 0) {
+                            Ui.toast(MainActivity.this, "这个文件夹是空的（或没有可读文件）");
+                            try {
+                                zip.delete();
+                            } catch (Throwable ignored) {
+                            }
+                            return;
+                        }
+                        Ui.toast(MainActivity.this, "打包完成 "
+                                + com.jiuyue.lanmesh.core.Util.humanSize(zip.length()));
+                        java.util.ArrayList<P2pManager.P2pFile> one =
+                                new java.util.ArrayList<P2pManager.P2pFile>();
+                        one.add(new P2pManager.P2pFile(android.net.Uri.fromFile(zip),
+                                base + ".zip", zip.length()));
+                        P2pManager.get(MainActivity.this).sendFiles(one);
+                    }
+                });
+            }
+        }, "lanmesh-p2p-dirpack").start();
     }
 
     private void updateP2pHint() {
@@ -2466,29 +2579,41 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         android.util.Log.i("LanMeshQr", "onActivityResult req=" + requestCode
                 + " res=" + resultCode + " hasData=" + (data != null));
         if (requestCode == REQ_P2P_FILE) {
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                android.net.Uri uri = data.getData();
+            if (resultCode != RESULT_OK) return;
+            final java.util.ArrayList<P2pManager.P2pFile> list =
+                    new java.util.ArrayList<P2pManager.P2pFile>();
+            for (android.net.Uri uri : pickedUris(data)) {
                 try {
                     getContentResolver().takePersistableUriPermission(
                             uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } catch (Throwable ignored) {
                 }
-                String name = "file";
+                String name = null;
                 long size = 0;
                 try {
                     androidx.documentfile.provider.DocumentFile doc =
                             androidx.documentfile.provider.DocumentFile.fromSingleUri(this, uri);
                     if (doc != null) {
-                        name = doc.getName() == null ? "file" : doc.getName();
+                        name = doc.getName();
                         size = doc.length();
                     }
                 } catch (Throwable ignored) {
                 }
+                if (name == null || name.length() == 0) name = "file-" + System.currentTimeMillis();
                 if (size <= 0) {
-                    Ui.toast(this, "无法读取文件大小");
-                    return;
+                    // 一个文件读不到大小不该把整批都扔掉，单独提示后跳过
+                    Ui.toast(this, "跳过读不到大小的文件：" + name);
+                    continue;
                 }
-                P2pManager.get(this).sendFile(uri, name, size);
+                list.add(new P2pManager.P2pFile(uri, name, size));
+            }
+            if (list.isEmpty()) return;
+            P2pManager.get(this).sendFiles(list);
+            return;
+        }
+        if (requestCode == REQ_P2P_DIR) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                packP2pDirAndSend(data.getData());
             }
             return;
         }
