@@ -26,6 +26,32 @@ cd link-mesh
 WebRTC AAR 的 minSdk=21，manifest 里用 `tools:overrideLibrary` 放行合并；
 API 19/20 上不加载它的类，由 `P2pGate` 在运行时拦截入口。
 
+### 在 CI / 无界面容器里构建（踩过的坑）
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export GRADLE_USER_HOME=/path/to/gradle-home      # 缓存目录，放工作区内免得被沙箱拒
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_USER_HOME=/path/to/.android-home   # 只设这一个，见下
+gradle :app:assembleDebug --no-daemon
+```
+
+- **`ANDROID_SDK_HOME` 和 `ANDROID_USER_HOME` 同时设会直接构建失败**：AGP 报
+  `Several environment variables ... contain different paths to the Android Preferences
+  folder`，外层还包成 `Could not create provider for value source AndroidDirectoryCreator`，
+  不看 `--stacktrace` 根本看不出真因。只留 `ANDROID_USER_HOME`。
+- 容器里 `HOME` 指向不可写目录时，AGP 连 `~/.android` 都建不出来，同样是上面那个错。
+- **x86_64 主机不需要 aapt2 的 qemu 包装**：别传 `-Pandroid.aapt2FromMavenOverride`，
+  那个路径只在 aarch64 PRoot 沙箱里存在，传了会得到 `Specified AAPT2 executable does not exist`。
+- 没有 `local.properties` 时靠 `ANDROID_HOME` 也能找到 SDK；`local.properties` 不入库。
+- **桌面模拟器（x86_64）测试**：发布包只带 arm 库，装进模拟器会
+  `INSTALL_FAILED_NO_MATCHING_ABIS`。用 `-PtestAbis=x86_64,arm64-v8a` 出测试包；
+  这个开关只影响本地构建，release 不带它时仍是 arm 双架构。
+- **release 签名**：`signingConfigs.release` 只在 `keystore.properties` 存在时才填
+  `storeFile`，缺文件时 `packageRelease` 报 `SigningConfig "release" is missing
+  required property "storeFile"`。临时签调试包就往 `keystore.properties` 里指调试
+  keystore（**别提交**，已 gitignore），正式发版必须换成自己的私有 keystore。
+
 ## 架构
 
 ```
