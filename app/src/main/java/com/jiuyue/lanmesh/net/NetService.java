@@ -101,6 +101,8 @@ public class NetService extends Service {
         public final int batchIndex;
         /** 这一批共几个；对端没带批量信息时为 0。 */
         public final int batchTotal;
+        /** 实际等待多久（毫秒）：弹窗上要如实告诉用户"多久不回应就拒收"。 */
+        public volatile long waitMs = Const.TRUST_WAIT_MS;
         final CountDownLatch latch = new CountDownLatch(1);
         volatile int answer = 2; // 0=接受 1=拒绝 2=超时
 
@@ -883,6 +885,15 @@ public class NetService extends Service {
     /** Session 在 autoAcceptFiles=false 时调用，阻塞等待用户点"接受/拒绝"。 */
     public boolean askFileAccept(String deviceId, String fileName, long size,
                                  int batchIndex, int batchTotal) {
+        return askFileAccept(deviceId, fileName, size, batchIndex, batchTotal, 0);
+    }
+
+    /**
+     * @param waitMs 0 = 按"当前有没有界面"自动选（前台 60 秒 / 后台 10 分钟）；
+     *               P2P 通道显式传更短的值，因为它的发送端 60 秒就放弃了。
+     */
+    public boolean askFileAccept(String deviceId, String fileName, long size,
+                                 int batchIndex, int batchTotal, long waitMs) {
         // 用户刚点过"本批全部接受"：后续文件直接放行，同时把窗口续上，
         // 免得一批大文件传到一半窗口过期、后面的又弹回确认框。
         if (touchBatchAccept(deviceId)) return true;
@@ -895,15 +906,29 @@ public class NetService extends Service {
                 old.latch.countDown();
             }
         }
+        // 没有界面能弹框时还死等 60 秒，等于"人不在就拒收"。放宽到 10 分钟并发通知；
+        // 用户点开 App 后，界面会把还没被回答的请求补弹出来。
+        boolean uiVisible = AppCore.get(this).isUiVisible();
+        long wait = waitMs > 0 ? waitMs : (uiVisible ? Const.TRUST_WAIT_MS : Const.BG_FILE_WAIT_MS);
+        req.waitMs = wait;
         Bus.post(Bus.FILE_REQUEST, req);
+        if (!uiVisible) notifyFileRequest(req);
         try {
-            req.latch.await(Const.TRUST_WAIT_MS, TimeUnit.MILLISECONDS);
+            req.latch.await(wait, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
         }
         synchronized (pendingFiles) {
             if (pendingFiles.get(deviceId) == req) pendingFiles.remove(deviceId);
         }
+        cancelFileRequestNotification();
         return req.answer == 0;
+    }
+
+    /** 界面 onResume 时拉一次：可能已经有"当时没有界面、还没被回答"的请求。 */
+    public java.util.List<FileRequest> pendingFileRequests() {
+        synchronized (pendingFiles) {
+            return new java.util.ArrayList<FileRequest>(pendingFiles.values());
+        }
     }
 
     public void answerFileAccept(String deviceId, boolean accept) {
@@ -914,6 +939,7 @@ public class NetService extends Service {
         if (req == null) return;
         req.answer = accept ? 0 : 1;
         req.latch.countDown();
+        cancelFileRequestNotification();
     }
 
     /**
@@ -927,6 +953,76 @@ public class NetService extends Service {
             batchAcceptUntil.put(deviceId, System.currentTimeMillis() + Const.BATCH_ACCEPT_MS);
         }
         answerFileAccept(deviceId, true);
+    }
+
+    // ---------------- "有人要发文件给你" 通知 ----------------
+
+    private static final String CH_REQUEST = "lanmesh_request";
+
+    private void createRequestChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            NotificationChannel ch = new NotificationChannel(CH_REQUEST, "文件请求",
+                    NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("有人在等你在 App 里点「接受」");
+            ch.enableVibration(true);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    /**
+     * App 在后台、又关掉了"自动接收"时的提醒。
+     *
+     * 不弹通知的话，用户根本不知道有人正在等他点头——10 分钟内不回来就超时拒收了。
+     * 点通知会把 MainActivity 拉到前台，界面 onResume 时会补弹那个还没被回答的确认框。
+     */
+    private void notifyFileRequest(FileRequest req) {
+        try {
+            createRequestChannel();
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Intent i = new Intent(this, MainActivity.class);
+            i.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getActivity(this, 0, i, piFlags);
+            String batch = req.batchTotal > 1 ? "（本批第 " + req.batchIndex + "/" + req.batchTotal + " 个）" : "";
+            String text = req.fileName + " · " + Util.humanSize(req.size) + batch + "，点开决定收不收";
+            Notification.Builder b;
+            if (Build.VERSION.SDK_INT >= 26) {
+                b = new Notification.Builder(this, CH_REQUEST);
+                b.setStyle(new Notification.BigTextStyle().bigText(text));
+            } else {
+                b = new Notification.Builder(this);
+                b.setPriority(Notification.PRIORITY_HIGH);
+                b.setDefaults(Notification.DEFAULT_VIBRATE | Notification.DEFAULT_SOUND);
+            }
+            if (Build.VERSION.SDK_INT >= 21) {
+                b.setColor(getResources().getColor(R.color.accent));
+            }
+            b.setSmallIcon(R.drawable.ic_stat_notify)
+                    .setContentTitle("收到文件请求")
+                    .setContentText(text)
+                    .setAutoCancel(true)
+                    .setShowWhen(false)
+                    .setContentIntent(pi);
+            nm.notify(Const.NOTIF_ID_FILE_REQUEST, b.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "notify file request failed", t);
+        }
+    }
+
+    /** 还有别的请求在等就留着通知，全都答完（或超时）才收掉。 */
+    private void cancelFileRequestNotification() {
+        try {
+            synchronized (pendingFiles) {
+                if (!pendingFiles.isEmpty()) return;
+            }
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(Const.NOTIF_ID_FILE_REQUEST);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 该发送方是否还在"本批全部接受"的静默窗口里（命中即续期）。 */

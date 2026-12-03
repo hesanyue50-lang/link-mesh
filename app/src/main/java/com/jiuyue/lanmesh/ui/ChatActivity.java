@@ -247,6 +247,36 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             } catch (Throwable ignored) {
             }
         }
+        replayPendingFileRequests();
+    }
+
+    /**
+     * 回到前台补弹"还没被回答的收文件请求"。
+     *
+     * 关掉自动接收时，如果请求来的时候界面不在前台，事件早就在没人听的时候派发掉了，
+     * 不补一次的话用户只会看到对方"发送失败"，而这期间他根本没机会点接受。
+     */
+    private void replayPendingFileRequests() {
+        NetService s = core.service();
+        if (s == null) return;
+        java.util.List<NetService.FileRequest> list;
+        try {
+            list = s.pendingFileRequests();
+        } catch (Throwable t) {
+            return;
+        }
+        for (NetService.FileRequest r : list) showFileRequest(r);
+    }
+
+    /** 同一个请求对象只弹一次（事件派发与回到前台补齐可能各来一次）。 */
+    private final java.util.Set<NetService.FileRequest> shownFileRequests =
+            java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<NetService.FileRequest, Boolean>());
+
+    private void showFileRequest(NetService.FileRequest req) {
+        if (req == null) return;
+        if (!shownFileRequests.add(req)) return;
+        FileRequestDialog.show(this, req);
     }
 
     @Override
@@ -1433,40 +1463,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         } else if (Bus.TOAST.equals(type) && payload instanceof String) {
             Ui.toast(this, (String) payload);
         } else if (Bus.FILE_REQUEST.equals(type) && payload instanceof NetService.FileRequest) {
-            final NetService.FileRequest req = (NetService.FileRequest) payload;
-            // 对端是"一个传完再发下一个"，一批 N 个就会连着弹 N 次确认框。
-            // 带上批量信息，并提供"本批全部接受"，一次点完。
-            String batchLine = req.batchTotal > 1
-                    ? "（本批第 " + req.batchIndex + "/" + req.batchTotal + " 个）\n"
-                    : "";
-            Ui.confirmExtra(this, "收到文件",
-                    req.fileName + "\n" + Util.humanSize(req.size)
-                            + "\n" + batchLine
-                            + "\n对方正在等待你的确认（60 秒后自动拒绝）。",
-                    req.batchTotal > 1
-                            ? "本批全部接受（共 " + req.batchTotal + " 个）"
-                            : "2 分钟内自动接受",
-                    new Ui.OnClick() {
-                        @Override
-                        public void onClick() {
-                            NetService s = core.service();
-                            if (s != null) s.answerFileBatch(req.deviceId);
-                        }
-                    },
-                    "接受", new Ui.OnClick() {
-                        @Override
-                        public void onClick() {
-                            NetService s = core.service();
-                            if (s != null) s.answerFileAccept(req.deviceId, true);
-                        }
-                    },
-                    "拒绝", new Ui.OnClick() {
-                        @Override
-                        public void onClick() {
-                            NetService s = core.service();
-                            if (s != null) s.answerFileAccept(req.deviceId, false);
-                        }
-                    });
+            showFileRequest((NetService.FileRequest) payload);
         } else if (Bus.TRUST_REQUEST.equals(type) && payload instanceof NetService.TrustRequest) {
             trustQueue.add((NetService.TrustRequest) payload);
             showNextTrust();

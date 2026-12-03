@@ -21,6 +21,21 @@ public class App extends MultiDexApplication {
         super.onCreate();
         AppCore core = AppCore.get(this);
 
+        // 跟踪"有没有界面在前台"：收文件要不要弹确认框、该等多久，全靠它判断。
+        registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+            @Override public void onActivityStarted(android.app.Activity a) {
+                AppCore.get(App.this).onActivityStarted();
+            }
+            @Override public void onActivityStopped(android.app.Activity a) {
+                AppCore.get(App.this).onActivityStopped();
+            }
+            @Override public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
+            @Override public void onActivityResumed(android.app.Activity a) {}
+            @Override public void onActivityPaused(android.app.Activity a) {}
+            @Override public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
+            @Override public void onActivityDestroyed(android.app.Activity a) {}
+        });
+
         int mode = core.prefs.themeMode();
         int night = mode == 1 ? AppCompatDelegate.MODE_NIGHT_NO
                 : mode == 2 ? AppCompatDelegate.MODE_NIGHT_YES

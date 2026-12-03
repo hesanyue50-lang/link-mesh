@@ -74,7 +74,8 @@ def log(*a):
 
 def connect():
     s = socket.create_connection((HOST, PORT), 8)
-    s.settimeout(70)
+    # 默认 70 秒；App 在后台时确认框可能等到 10 分钟，测这种场景用 SOCK_WAIT=700
+    s.settimeout(float(os.environ.get("SOCK_WAIT", "70")))
     write_json(s, T_HELLO, {
         "magic": "LMSH", "proto": 1, "deviceId": DEVID,
         "nickname": NICK, "port": 0,

@@ -25,6 +25,9 @@ public class P2pManager {
 
     private static final String TAG = "LanMeshP2p";
 
+    /** 收文件确认用的"设备标识"：P2P 同一时刻只有一条连接，用固定 key 就够。 */
+    private static final String P2P_GATE_ID = "p2p-remote";
+
     public static final String ST_IDLE = "idle";
     public static final String ST_OFFER_READY = "offer_ready";
     public static final String ST_ANSWER_READY = "answer_ready";
@@ -145,6 +148,10 @@ public class P2pManager {
         public final android.net.Uri uri;
         public final String name;
         public final long size;
+        /** 这一批里的第几个（1 起）；0 = 单发。接收方据此显示"第 2/5 个"。 */
+        public int batchIndex;
+        /** 这一批共几个；<=1 表示单发。 */
+        public int batchTotal;
 
         public P2pFile(android.net.Uri uri, String name, long size) {
             this.uri = uri;
@@ -173,9 +180,18 @@ public class P2pManager {
             return;
         }
         int added = 0;
+        int valid = 0;
+        for (P2pFile f : files) {
+            if (f != null && f.uri != null && f.size > 0) valid++;
+        }
         synchronized (fileQueue) {
             for (P2pFile f : files) {
                 if (f != null && f.uri != null && f.size > 0) {
+                    // 本次一起选中的文件算一批：接收方据此显示"第 2/5 个"
+                    if (valid > 1) {
+                        f.batchIndex = added + 1;
+                        f.batchTotal = valid;
+                    }
                     fileQueue.addLast(f);
                     added++;
                 }
@@ -236,6 +252,10 @@ public class P2pManager {
                     offer.put("fileSize", size);
                     offer.put("chunkSize", P2P_CHUNK);
                     offer.put("sha256", sha);
+                    if (file.batchIndex > 0 && file.batchTotal > 1) {
+                        offer.put("batchIndex", file.batchIndex);
+                        offer.put("batchTotal", file.batchTotal);
+                    }
                     if (!s.sendFrame(Protocol.T_FILE_OFFER,
                             offer.toString().getBytes("UTF-8"))) {
                         throw new IllegalStateException("发送文件请求失败");
@@ -410,32 +430,61 @@ public class P2pManager {
     private void handleFileOffer(byte[] payload) {
         try {
             JSONObject o = new JSONObject(new String(payload, "UTF-8"));
-            String fileId = o.optString("fileId", "");
-            String name = com.jiuyue.lanmesh.core.Util.safeFileName(o.optString("fileName", "file"));
-            long size = o.optLong("fileSize", 0);
+            final String fileId = o.optString("fileId", "");
+            final String name = com.jiuyue.lanmesh.core.Util.safeFileName(o.optString("fileName", "file"));
+            final long size = o.optLong("fileSize", 0);
             int chunk = o.optInt("chunkSize", P2P_CHUNK);
             if (fileId.length() == 0 || size <= 0) return;
             // chunkSize 完全由对端决定：0 会让每块的写入偏移都算成 0（互相覆盖，
             // 文件被写坏还校验不过），过小或过大同样会错位。限定到合理区间。
             if (chunk < 1024 || chunk > 256 * 1024) chunk = P2P_CHUNK;
             if (size > MAX_P2P_BYTES) {
-                JSONObject rej = new JSONObject();
-                rej.put("fileId", fileId);
-                rej.put("reason", "文件过大");
-                session.sendFrame(Protocol.T_FILE_REJECT,
-                        rej.toString().getBytes("UTF-8"));
+                sendReject(fileId, "文件过大");
                 Bus.post(Bus.P2P_LOG, "拒绝接收 " + name + "：文件过大");
                 return;
             }
+            final int bIdx = o.optInt("batchIndex", 0);
+            final int bTotal = o.optInt("batchTotal", 0);
+            final int fChunk = chunk;
+            final String fSha = o.optString("sha256", "");
+
+            // 关掉"自动接收"时，P2P 以前是直接收的：同一个开关走 P2P 就静默落盘了，
+            // 和局域网通道行为不一致。这里补上确认（批量窗口、"本批全部接受"共用同一套）。
+            //
+            // 询问必须放到独立线程：这段代码跑在 WebRTC 的 DataChannel 回调线程上，
+            // 在里面 await 用户点击会把 ICE/心跳一起卡住。
+            if (!prefs.autoAcceptFiles()) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        NetService svc = com.jiuyue.lanmesh.core.AppCore.get(ctx).service();
+                        boolean ok = svc != null && svc.askFileAccept(P2P_GATE_ID, name, size,
+                                bIdx, bTotal, com.jiuyue.lanmesh.core.Const.P2P_ACCEPT_WAIT_MS);
+                        if (!ok) {
+                            sendReject(fileId, "对方未接受文件");
+                            Bus.post(Bus.P2P_LOG, "已拒绝接收 " + name);
+                            return;
+                        }
+                        beginReceive(fileId, name, size, fChunk, fSha);
+                    }
+                }, "p2p-filegate").start();
+                return;
+            }
+            beginReceive(fileId, name, size, chunk, fSha);
+        } catch (Throwable t) {
+            addLog("接收失败：" + t.getMessage());
+        }
+    }
+
+    /** 真正开始接收：落 .part、回 FILE_ACCEPT。字段先就位再回 ACCEPT（对端收到后立刻发块）。 */
+    private void beginReceive(String fileId, String name, long size, int chunk, String sha) {
+        try {
             closeReceive();
             java.io.File dir = com.jiuyue.lanmesh.core.StorageUtil.downloadDir(ctx);
             long free = dir.getUsableSpace();
             // free<=0 时原来整个检查被跳过，于是 setLength(size) 会把 .part 撑成对端说的那么大
             if (free <= 0 || free < size + 16L * 1024 * 1024) {
-                JSONObject rej = new JSONObject();
-                rej.put("fileId", fileId);
-                rej.put("reason", "存储空间不足");
-                session.sendFrame(Protocol.T_FILE_REJECT, rej.toString().getBytes("UTF-8"));
+                sendReject(fileId, "存储空间不足");
                 Bus.post(Bus.P2P_LOG, "拒绝接收 " + name + "：存储空间不足");
                 return;
             }
@@ -447,18 +496,34 @@ public class P2pManager {
             recvName = name;
             recvSize = size;
             recvChunk = chunk;
-            recvSha = o.optString("sha256", "");
+            recvSha = sha;
             recvBytes = 0;
             recvLastUi = 0;
             JSONObject acc = new JSONObject();
             acc.put("fileId", fileId);
             acc.put("bitmap", "");
             acc.put("chunkSize", chunk);
-            session.sendFrame(Protocol.T_FILE_ACCEPT, acc.toString().getBytes("UTF-8"));
+            WebRtcSession s = session;
+            if (s == null) {
+                closeReceive();
+                return;
+            }
+            s.sendFrame(Protocol.T_FILE_ACCEPT, acc.toString().getBytes("UTF-8"));
             Bus.post(Bus.P2P_LOG, "接收 " + name + "（"
                     + com.jiuyue.lanmesh.core.Util.humanSize(size) + "）…");
         } catch (Throwable t) {
             addLog("接收失败：" + t.getMessage());
+        }
+    }
+
+    private void sendReject(String fileId, String reason) {
+        try {
+            JSONObject rej = new JSONObject();
+            rej.put("fileId", fileId);
+            rej.put("reason", reason);
+            WebRtcSession s = session;
+            if (s != null) s.sendFrame(Protocol.T_FILE_REJECT, rej.toString().getBytes("UTF-8"));
+        } catch (Throwable ignored) {
         }
     }
 

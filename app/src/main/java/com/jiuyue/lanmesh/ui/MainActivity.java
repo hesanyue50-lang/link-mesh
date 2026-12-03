@@ -1937,6 +1937,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         refreshTools(); // 从系统设置页授权回来，提示文案要跟着变
         syncP2pUi();
         requestNotificationPermission();
+        replayPendingFileRequests();
     }
 
     @Override
@@ -2493,8 +2494,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         } else if (Bus.P2P_TEXT.equals(type) && payload instanceof String) {
             // 文本消息已由 P2P_LOG 统一处理
         } else if (Bus.FILE_REQUEST.equals(type) && payload instanceof NetService.FileRequest) {
-            fileQueue.add((NetService.FileRequest) payload);
-            showNextFileRequest();
+            enqueueFileRequest((NetService.FileRequest) payload);
         } else if (Bus.TRUST_REQUEST.equals(type) && payload instanceof NetService.TrustRequest) {
             enqueueTrust((NetService.TrustRequest) payload);
         }
@@ -2834,73 +2834,51 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             new java.util.ArrayDeque<NetService.FileRequest>();
     private boolean fileShowing = false;
 
+    /** 同一个请求对象只排队一次：事件派发和回到前台补齐可能都送来同一个。 */
+    private final java.util.Set<NetService.FileRequest> seenFileRequests =
+            java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<NetService.FileRequest, Boolean>());
+
+    private void enqueueFileRequest(NetService.FileRequest req) {
+        if (req == null) return;
+        if (!seenFileRequests.add(req)) return;
+        fileQueue.add(req);
+        showNextFileRequest();
+    }
+
+    /** 回到前台补齐"当时没有界面、还没被回答"的请求。 */
+    private void replayPendingFileRequests() {
+        NetService s = core.service();
+        if (s == null) return;
+        try {
+            for (NetService.FileRequest r : s.pendingFileRequests()) enqueueFileRequest(r);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void showNextFileRequest() {
         if (fileShowing) return;
         final NetService.FileRequest req = fileQueue.poll();
         if (req == null) return;
         if (isFinishing() || isDestroyed()) return;
         fileShowing = true;
-        // 批量发送是一张一张来的，一批 N 个会弹 N 次；给个"本批全部接受"一次点完。
-        String batchLine = req.batchTotal > 1
-                ? "（本批第 " + req.batchIndex + "/" + req.batchTotal + " 个）\n"
-                : "";
-        android.app.Dialog dlg = Ui.confirmExtra(this, "收到文件",
-                req.fileName + "\n" + Util.humanSize(req.size)
-                        + "\n" + batchLine
-                        + "\n对方正在等待你的确认（60 秒后自动拒绝）。",
-                req.batchTotal > 1
-                        ? "本批全部接受（共 " + req.batchTotal + " 个）"
-                        : "2 分钟内自动接受",
-                new Ui.OnClick() {
+        // 文案与三个按钮由 FileRequestDialog 统一负责（点外部/返回 = 拒收也写在那里）
+        android.app.Dialog dlg = FileRequestDialog.show(this, req);
+        if (dlg == null) {
+            fileShowing = false;
+            return;
+        }
+        // 关闭后推进队列（答案已经由对话框发出，这里只管"弹下一个"）
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface dialog) {
+                fileShowing = false;
+                tvDiag.post(new Runnable() {
                     @Override
-                    public void onClick() {
-                        answerFileBatch(req);
-                    }
-                },
-                "接受", new Ui.OnClick() {
-                    @Override
-                    public void onClick() {
-                        answerFile(req, true);
-                    }
-                },
-                "拒绝", new Ui.OnClick() {
-                    @Override
-                    public void onClick() {
-                        answerFile(req, false);
+                    public void run() {
+                        showNextFileRequest();
                     }
                 });
-        if (dlg != null) {
-            // 点外部/返回键关掉 = 拒绝，并且必须推进队列
-            dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
-                @Override
-                public void onDismiss(android.content.DialogInterface dialog) {
-                    if (fileShowing) answerFile(req, false);
-                }
-            });
-        }
-    }
-
-    private void answerFile(NetService.FileRequest req, boolean accept) {
-        NetService s = core.service();
-        if (s != null) s.answerFileAccept(req.deviceId, accept);
-        fileShowing = false;
-        tvDiag.post(new Runnable() {
-            @Override
-            public void run() {
-                showNextFileRequest();
-            }
-        });
-    }
-
-    /** 「本批全部接受」：先放行这一个，再开静默窗口；队列里剩下的也按接受推进。 */
-    private void answerFileBatch(NetService.FileRequest req) {
-        NetService s = core.service();
-        if (s != null) s.answerFileBatch(req.deviceId);
-        fileShowing = false;
-        tvDiag.post(new Runnable() {
-            @Override
-            public void run() {
-                showNextFileRequest();
             }
         });
     }

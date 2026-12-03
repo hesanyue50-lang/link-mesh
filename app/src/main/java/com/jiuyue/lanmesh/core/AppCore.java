@@ -83,6 +83,28 @@ public final class AppCore {
         this.service = s;
     }
 
+    // ---------------- 前台可见性 ----------------
+
+    /**
+     * 当前有几个 Activity 处于 started 状态。
+     *
+     * 用来判断"此刻有没有界面能弹确认框"：没界面还按 60 秒死等，等于人不在场时
+     * 发来的文件一律拒收；有界面却等 10 分钟，又会白白挡住发送方。
+     */
+    private int visibleActivities = 0;
+
+    public synchronized void onActivityStarted() {
+        visibleActivities++;
+    }
+
+    public synchronized void onActivityStopped() {
+        if (visibleActivities > 0) visibleActivities--;
+    }
+
+    public synchronized boolean isUiVisible() {
+        return visibleActivities > 0;
+    }
+
     public synchronized NetService service() {
         return service;
     }

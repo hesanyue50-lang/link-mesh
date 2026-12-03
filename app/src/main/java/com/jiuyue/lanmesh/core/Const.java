@@ -91,6 +91,23 @@ public final class Const {
      */
     public static final long BATCH_ACCEPT_MS = 120000L;
 
+    /**
+     * 关掉"自动接收"、且此刻没有任何界面能弹确认框时（App 在后台）的等待上限。
+     *
+     * 手机上收发文件十有八九发生在 App 不在前台的时候：还按 60 秒超时，
+     * 等于"人不在就一律拒收"。这里放宽到 10 分钟，同时发一条通知，
+     * 用户点通知回来就能看到那个还没被回答的确认框。
+     */
+    public static final long BG_FILE_WAIT_MS = 10 * 60 * 1000L;
+
+    /**
+     * P2P 通道的确认等待上限。
+     *
+     * 必须短于发送端的等待（P2pManager 自己 60 秒就报超时），否则接收方在最后
+     * 几秒点"接受"时发送方已经放弃 —— 表现为"明明点了接受还是失败"。
+     */
+    public static final long P2P_ACCEPT_WAIT_MS = 45000L;
+
     /** 文本消息最大长度（字符），避免超长帧。 */
     public static final int MAX_TEXT_CHARS = 4000;
 
@@ -111,4 +128,6 @@ public final class Const {
     public static final int NOTIF_ID_SERVICE = 1003;
     public static final int NOTIF_ID_SERVICE_LEGACY = 1001;
     public static final int NOTIF_ID_TRANSFER = 1002;
+    /** "有人在等你点头收文件"的提醒（App 在后台时）。 */
+    public static final int NOTIF_ID_FILE_REQUEST = 1004;
 }
