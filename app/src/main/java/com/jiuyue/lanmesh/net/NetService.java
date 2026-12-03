@@ -89,19 +89,27 @@ public class NetService extends Service {
 
     private final Map<String, TrustRequest> pendingTrust = new HashMap<String, TrustRequest>();
     private final Map<String, FileRequest> pendingFiles = new HashMap<String, FileRequest>();
+    /** 设备 → 「本批全部接受」静默窗口的截止时间（毫秒）。只在内存里，进程被杀就失效。 */
+    private final Map<String, Long> batchAcceptUntil = new HashMap<String, Long>();
 
     /** 手动接收文件时的确认请求。 */
     public static class FileRequest {
         public final String deviceId;
         public final String fileName;
         public final long size;
+        /** 这一批里的第几个（1 起）；对端没带批量信息时为 0。 */
+        public final int batchIndex;
+        /** 这一批共几个；对端没带批量信息时为 0。 */
+        public final int batchTotal;
         final CountDownLatch latch = new CountDownLatch(1);
         volatile int answer = 2; // 0=接受 1=拒绝 2=超时
 
-        FileRequest(String deviceId, String fileName, long size) {
+        FileRequest(String deviceId, String fileName, long size, int batchIndex, int batchTotal) {
             this.deviceId = deviceId;
             this.fileName = fileName;
             this.size = size;
+            this.batchIndex = batchIndex;
+            this.batchTotal = batchTotal;
         }
     }
 
@@ -446,8 +454,10 @@ public class NetService extends Service {
                         },
                         new Session.FileGate() {
                             @Override
-                            public boolean askAccept(String deviceId, String fileName, long size) {
-                                return NetService.this.askFileAccept(deviceId, fileName, size);
+                            public boolean askAccept(String deviceId, String fileName, long size,
+                                                    int batchIndex, int batchTotal) {
+                                return NetService.this.askFileAccept(deviceId, fileName, size,
+                                        batchIndex, batchTotal);
                             }
                         });
                 try {
@@ -871,8 +881,13 @@ public class NetService extends Service {
 
     /** UI 调用：回答信任卡片。 */
     /** Session 在 autoAcceptFiles=false 时调用，阻塞等待用户点"接受/拒绝"。 */
-    public boolean askFileAccept(String deviceId, String fileName, long size) {
-        FileRequest req = new FileRequest(deviceId, fileName, size);
+    public boolean askFileAccept(String deviceId, String fileName, long size,
+                                 int batchIndex, int batchTotal) {
+        // 用户刚点过"本批全部接受"：后续文件直接放行，同时把窗口续上，
+        // 免得一批大文件传到一半窗口过期、后面的又弹回确认框。
+        if (touchBatchAccept(deviceId)) return true;
+
+        FileRequest req = new FileRequest(deviceId, fileName, size, batchIndex, batchTotal);
         synchronized (pendingFiles) {
             FileRequest old = pendingFiles.put(deviceId, req);
             if (old != null) {
@@ -899,6 +914,35 @@ public class NetService extends Service {
         if (req == null) return;
         req.answer = accept ? 0 : 1;
         req.latch.countDown();
+    }
+
+    /**
+     * 用户点了"本批全部接受"：放行当前这一个，并给同设备开一个静默窗口。
+     *
+     * 窗口是内存态且按发送方区分：换个人发文件照样要确认，
+     * 两分钟后再发也照样要确认。
+     */
+    public void answerFileBatch(String deviceId) {
+        synchronized (batchAcceptUntil) {
+            batchAcceptUntil.put(deviceId, System.currentTimeMillis() + Const.BATCH_ACCEPT_MS);
+        }
+        answerFileAccept(deviceId, true);
+    }
+
+    /** 该发送方是否还在"本批全部接受"的静默窗口里（命中即续期）。 */
+    private boolean touchBatchAccept(String deviceId) {
+        if (deviceId == null) return false;
+        long now = System.currentTimeMillis();
+        synchronized (batchAcceptUntil) {
+            Long until = batchAcceptUntil.get(deviceId);
+            if (until == null) return false;
+            if (until < now) {
+                batchAcceptUntil.remove(deviceId);
+                return false;
+            }
+            batchAcceptUntil.put(deviceId, now + Const.BATCH_ACCEPT_MS);
+            return true;
+        }
     }
 
     public void answerTrust(String deviceId, boolean allow) {

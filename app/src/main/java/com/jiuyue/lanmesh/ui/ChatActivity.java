@@ -536,7 +536,9 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         queueBusy = true;
         activeQueueFileId = null;
         updateStatus();
-        ChatMessage m = sendFile(it.uri, it.name, it.size, it.path);
+        // 批量信息只在真的成批时带：接收方据此显示"第 2/5 个"并给"本批全部接受"
+        ChatMessage m = sendFile(it.uri, it.name, it.size, it.path,
+                queueDone + 1, Math.max(queueTotal, queueDone + 1));
         if (m == null || isTerminal(m.status)) {
             // 这一项根本没开始（读不到大小）或者立刻失败：直接跳到下一个
             finishQueueItem();
@@ -691,7 +693,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
     }
 
     private ChatMessage sendFile(Uri uri, String name, long size) {
-        return sendFile(uri, name, size, null);
+        return sendFile(uri, name, size, null, 0, 0);
     }
 
     /**
@@ -701,6 +703,11 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
      * 让调用方（发送队列）知道"这一项没开始"。
      */
     private ChatMessage sendFile(Uri uri, String name, long size, String localPath) {
+        return sendFile(uri, name, size, localPath, 0, 0);
+    }
+
+    private ChatMessage sendFile(Uri uri, String name, long size, String localPath,
+                                 int batchIndex, int batchTotal) {
         if (peer == null) return null;
         if (size <= 0) {
             Ui.alert(this, getString(R.string.pick_file),
@@ -718,6 +725,8 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         m.status = ChatMessage.ST_SENDING;
         m.sourceUri = uri == null ? null : uri.toString();
         m.sourcePath = localPath;
+        m.batchIndex = batchIndex;
+        m.batchTotal = batchTotal;
         core.messages.append(m);
         adapter.add(m);
         scrollToBottom();
@@ -973,6 +982,25 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         String path = (m.localPath != null && m.localPath.length() > 0)
                 ? m.localPath : "文件尚未接收完成";
         ((TextView) d.findViewById(R.id.dlg_file_path)).setText(path);
+        // 收到的是压缩包（本机已落地）才给解压入口；对方打包的目录包在这里一键还原
+        final File zipFile = zipTargetOf(m);
+        TextView btnExtract = (TextView) d.findViewById(R.id.dlg_file_extract);
+        if (btnExtract != null) {
+            if (zipFile == null) {
+                btnExtract.setVisibility(View.GONE);
+            } else {
+                btnExtract.setVisibility(View.VISIBLE);
+                btnExtract.setText(com.jiuyue.lanmesh.core.DirZip.isPackedByApp(zipFile)
+                        ? "解压到文件夹" : "解压到文件夹（普通 zip）");
+                btnExtract.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        d.dismiss();
+                        confirmExtract(m, zipFile);
+                    }
+                });
+            }
+        }
         d.findViewById(R.id.dlg_file_open).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1008,6 +1036,132 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         }
         d.show();
         Ui.animateDialogIn(d, false);
+    }
+
+    /** 这条消息对应的本地 zip；不是"已收完的本地 zip 文件"就返回 null。 */
+    private File zipTargetOf(ChatMessage m) {
+        if (m == null || !m.isFile()) return null;
+        if (!ChatMessage.ST_DONE.equals(m.status)) return null;
+        String p = m.localPath;
+        if (p == null || p.length() == 0 || p.startsWith("content://")) return null;
+        File f = new File(p);
+        if (!f.isFile() || f.length() <= 0) return null;
+        String lower = (m.fileName == null ? "" : m.fileName).toLowerCase(java.util.Locale.US);
+        String lowerPath = p.toLowerCase(java.util.Locale.US);
+        if (!lower.endsWith(".zip") && !lowerPath.endsWith(".zip")) return null;
+        return f;
+    }
+
+    private void confirmExtract(final ChatMessage m, final File zip) {
+        File parent = zip.getParentFile();
+        String base = zip.getName();
+        int dot = base.toLowerCase(java.util.Locale.US).lastIndexOf(".zip");
+        if (dot > 0) base = base.substring(0, dot);
+        if (base.length() == 0) base = "解压结果";
+        final File dest = uniqueDir(parent, base);
+        boolean mine = com.jiuyue.lanmesh.core.DirZip.isPackedByApp(zip);
+        String msg = "解压到：\n" + dest.getAbsolutePath()
+                + "\n\n" + m.fileName + " · " + Util.humanSize(zip.length())
+                + (mine ? "\n（本 App 打包的文件夹）"
+                        : "\n（普通压缩包，解压前请确认来源可信）");
+        Ui.confirm(this, "解压到文件夹", msg,
+                "解压", new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        doExtract(zip, dest);
+                    }
+                },
+                "取消", null);
+    }
+
+    /** 解压可能要几秒（几百 MB 的目录包），放后台线程，回来再弹结果。 */
+    private void doExtract(final File zip, final File dest) {
+        Ui.toast(this, "正在解压…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                int files = 0;
+                String err = null;
+                try {
+                    files = com.jiuyue.lanmesh.core.DirZip.extract(zip, dest, null);
+                } catch (Throwable t) {
+                    err = t.getMessage() == null ? t.toString() : t.getMessage();
+                }
+                final int n = files;
+                final String e = err;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (e != null) {
+                            // 半截结果没有价值，留着只会让用户以为解压过
+                            deleteRecursive(dest);
+                            Ui.alert(ChatActivity.this, "解压失败", e, getString(R.string.know), null);
+                            return;
+                        }
+                        Ui.confirm(ChatActivity.this, "解压完成",
+                                "已解压 " + n + " 个文件到：\n" + dest.getAbsolutePath(),
+                                "打开文件夹", new Ui.OnClick() {
+                                    @Override
+                                    public void onClick() {
+                                        openDirPath(dest);
+                                    }
+                                },
+                                getString(R.string.know), null);
+                    }
+                });
+            }
+        }, "lanmesh-unzip").start();
+    }
+
+    private static File uniqueDir(File parent, String name) {
+        File base = parent == null ? new File(name) : new File(parent, name);
+        if (!base.exists()) return base;
+        for (int i = 1; i < 1000; i++) {
+            File cand = new File(parent == null ? new File(".") : parent, name + "(" + i + ")");
+            if (!cand.exists()) return cand;
+        }
+        return new File(parent == null ? new File(".") : parent,
+                name + "-" + System.currentTimeMillis());
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) {
+            for (File k : kids) deleteRecursive(k);
+        }
+        try {
+            f.delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 交给系统文件管理器打开一个目录（Android 8+ 用 externalstorage 的 document uri）。 */
+    private void openDirPath(File dir) {
+        if (dir == null || !dir.isDirectory()) {
+            Ui.toast(this, "文件夹已经不存在了");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 21) {
+            String abs = dir.getAbsolutePath();
+            String prefix = "/storage/emulated/0/";
+            if (abs.startsWith(prefix)) {
+                String rel = abs.substring(prefix.length());
+                try {
+                    android.net.Uri uri = android.provider.DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage.documents", "primary:" + rel);
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(uri, "vnd.android.document/directory");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(i);
+                    return;
+                } catch (Throwable t) {
+                    android.util.Log.w("LanMeshOpen", "open dir failed", t);
+                }
+            }
+        }
+        Ui.toast(this, "路径：" + dir.getAbsolutePath());
     }
 
     private void showTextSheet(final ChatMessage m) {
@@ -1280,9 +1434,25 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             Ui.toast(this, (String) payload);
         } else if (Bus.FILE_REQUEST.equals(type) && payload instanceof NetService.FileRequest) {
             final NetService.FileRequest req = (NetService.FileRequest) payload;
-            Ui.confirm(this, "收到文件",
+            // 对端是"一个传完再发下一个"，一批 N 个就会连着弹 N 次确认框。
+            // 带上批量信息，并提供"本批全部接受"，一次点完。
+            String batchLine = req.batchTotal > 1
+                    ? "（本批第 " + req.batchIndex + "/" + req.batchTotal + " 个）\n"
+                    : "";
+            Ui.confirmExtra(this, "收到文件",
                     req.fileName + "\n" + Util.humanSize(req.size)
-                            + "\n\n对方正在等待你的确认（60 秒后自动拒绝）。",
+                            + "\n" + batchLine
+                            + "\n对方正在等待你的确认（60 秒后自动拒绝）。",
+                    req.batchTotal > 1
+                            ? "本批全部接受（共 " + req.batchTotal + " 个）"
+                            : "2 分钟内自动接受",
+                    new Ui.OnClick() {
+                        @Override
+                        public void onClick() {
+                            NetService s = core.service();
+                            if (s != null) s.answerFileBatch(req.deviceId);
+                        }
+                    },
                     "接受", new Ui.OnClick() {
                         @Override
                         public void onClick() {

@@ -41,6 +41,21 @@
         android:textColor="@color/text"
         android:textSize="14sp" />
 
+    <!-- 只有收到 .zip 时才显示：解压到同目录下的文件夹 -->
+    <TextView
+        android:id="@+id/dlg_file_extract"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_btn_ghost"
+        android:gravity="center"
+        android:paddingTop="13dp"
+        android:paddingBottom="13dp"
+        android:text="解压到文件夹"
+        android:textColor="@color/text"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/dlg_file_locate"
         android:layout_width="match_parent"

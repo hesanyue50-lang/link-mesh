@@ -56,27 +56,44 @@ public final class Ui {
 
     /** 单按钮提示。 */
     public static Dialog alert(Activity a, String title, String message, String button, final OnClick onClick) {
-        return build(a, title, message, button, onClick, null, null, false, null);
+        return build(a, title, message, button, onClick, null, null, false, null, null, null);
     }
 
     /** 双按钮确认。secondary 为 null 时只有主按钮。 */
     public static Dialog confirm(Activity a, String title, String message,
                                  String primary, final OnClick primaryClick,
                                  String secondary, final OnClick secondaryClick) {
-        return build(a, title, message, primary, primaryClick, secondary, secondaryClick, false, null);
+        return build(a, title, message, primary, primaryClick, secondary, secondaryClick,
+                false, null, null, null);
+    }
+
+    /**
+     * 带"辅助动作"的确认框：extra 单独占一行，放在按钮行上方。
+     *
+     * 为什么不让它挤进按钮行：按钮行是右对齐的，"本批全部接受（共 5 个）"
+     * 这种文案和"接受/拒绝"并排会把弹窗撑到换行，窄屏上很难看。
+     */
+    public static Dialog confirmExtra(Activity a, String title, String message,
+                                      String extra, final OnClick extraClick,
+                                      String primary, final OnClick primaryClick,
+                                      String secondary, final OnClick secondaryClick) {
+        return build(a, title, message, primary, primaryClick, secondary, secondaryClick,
+                false, null, extra, extraClick);
     }
 
     /** 带输入框的对话框。 */
     public static Dialog input(Activity a, String title, String hint, String initial,
                                final OnText onOk) {
         return build(a, title, null, a.getString(R.string.save), null,
-                a.getString(R.string.cancel), null, true, new Object[]{hint, initial, onOk});
+                a.getString(R.string.cancel), null, true,
+                new Object[]{hint, initial, onOk}, null, null);
     }
 
     private static Dialog build(final Activity a, String title, String message,
                                 String primary, final OnClick primaryClick,
                                 String secondary, final OnClick secondaryClick,
-                                boolean withInput, Object[] inputParams) {
+                                boolean withInput, Object[] inputParams,
+                                String extra, final OnClick extraClick) {
         final Dialog d = new Dialog(a, R.style.DarkDialogTheme);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         d.setContentView(R.layout.dialog_alert);
@@ -87,6 +104,7 @@ public final class Ui {
         final EditText et = (EditText) d.findViewById(R.id.dlg_input);
         TextView btnPrimary = (TextView) d.findViewById(R.id.dlg_primary);
         TextView btnSecondary = (TextView) d.findViewById(R.id.dlg_secondary);
+        TextView btnExtra = (TextView) d.findViewById(R.id.dlg_extra);
 
         tvTitle.setText(Util.safe(title));
         if (message == null || message.length() == 0) {
@@ -94,6 +112,22 @@ public final class Ui {
         } else {
             tvMsg.setVisibility(View.VISIBLE);
             tvMsg.setText(message);
+        }
+
+        if (btnExtra != null) {
+            if (extra == null || extra.length() == 0) {
+                btnExtra.setVisibility(View.GONE);
+            } else {
+                btnExtra.setVisibility(View.VISIBLE);
+                btnExtra.setText(extra);
+                btnExtra.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        d.dismiss();
+                        if (extraClick != null) extraClick.onClick();
+                    }
+                });
+            }
         }
 
         if (withInput && inputParams != null) {

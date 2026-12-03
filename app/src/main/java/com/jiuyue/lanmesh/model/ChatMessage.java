@@ -50,6 +50,13 @@ public class ChatMessage {
     public String sourceUri;
     /** 仅内存：发送方本地文件路径（重试时优先用）。 */
     public String sourcePath;
+    /**
+     * 仅内存：这一条属于某次批量发送的第几个（1 起）。
+     * 只用于让接收方在确认弹窗里写"第 2/5 个"，不落盘、不进 JSON。
+     */
+    public int batchIndex;
+    /** 仅内存：这一批共几个。0 表示单发或不支持批量信息的对端。 */
+    public int batchTotal;
 
     public ChatMessage() {
         this.msgId = UUID.randomUUID().toString();

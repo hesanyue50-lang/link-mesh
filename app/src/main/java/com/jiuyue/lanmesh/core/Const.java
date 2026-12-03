@@ -84,6 +84,13 @@ public final class Const {
     /** 信任确认等待上限：60 秒（用户可能不在屏幕前，超时按拒绝处理）。 */
     public static final long TRUST_WAIT_MS = 60000L;
 
+    /**
+     * 用户点过「本批全部接受」后的静默窗口：窗口内同一个发送方的后续文件
+     * 不再弹确认框。发送方是"一个传完再传下一个"，所以窗口在每次接受时
+     * 重新计时——否则一批大文件传到一半窗口过期，后面的文件又弹回弹窗。
+     */
+    public static final long BATCH_ACCEPT_MS = 120000L;
+
     /** 文本消息最大长度（字符），避免超长帧。 */
     public static final int MAX_TEXT_CHARS = 4000;
 

@@ -10,3 +10,4 @@ keystore.properties
 *.keystore
 dist/
 .buildcount
+shots/

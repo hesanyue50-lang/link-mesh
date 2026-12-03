@@ -2840,9 +2840,23 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (req == null) return;
         if (isFinishing() || isDestroyed()) return;
         fileShowing = true;
-        android.app.Dialog dlg = Ui.confirm(this, "收到文件",
+        // 批量发送是一张一张来的，一批 N 个会弹 N 次；给个"本批全部接受"一次点完。
+        String batchLine = req.batchTotal > 1
+                ? "（本批第 " + req.batchIndex + "/" + req.batchTotal + " 个）\n"
+                : "";
+        android.app.Dialog dlg = Ui.confirmExtra(this, "收到文件",
                 req.fileName + "\n" + Util.humanSize(req.size)
-                        + "\n\n对方正在等待你的确认（60 秒后自动拒绝）。",
+                        + "\n" + batchLine
+                        + "\n对方正在等待你的确认（60 秒后自动拒绝）。",
+                req.batchTotal > 1
+                        ? "本批全部接受（共 " + req.batchTotal + " 个）"
+                        : "2 分钟内自动接受",
+                new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        answerFileBatch(req);
+                    }
+                },
                 "接受", new Ui.OnClick() {
                     @Override
                     public void onClick() {
@@ -2869,6 +2883,19 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private void answerFile(NetService.FileRequest req, boolean accept) {
         NetService s = core.service();
         if (s != null) s.answerFileAccept(req.deviceId, accept);
+        fileShowing = false;
+        tvDiag.post(new Runnable() {
+            @Override
+            public void run() {
+                showNextFileRequest();
+            }
+        });
+    }
+
+    /** 「本批全部接受」：先放行这一个，再开静默窗口；队列里剩下的也按接受推进。 */
+    private void answerFileBatch(NetService.FileRequest req) {
+        NetService s = core.service();
+        if (s != null) s.answerFileBatch(req.deviceId);
         fileShowing = false;
         tvDiag.post(new Runnable() {
             @Override

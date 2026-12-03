@@ -33,7 +33,13 @@ public class Session implements Runnable {
     private static final String TAG = "LanMeshSession";
 
     public interface FileGate {
-        boolean askAccept(String deviceId, String fileName, long size);
+        /**
+         * 询问用户是否接收文件（阻塞到用户点按或 60 秒超时）。
+         *
+         * @param batchIndex 这一批里的第几个（1 起）；对端没带时为 0
+         * @param batchTotal 这一批共几个；对端没带时为 0
+         */
+        boolean askAccept(String deviceId, String fileName, long size, int batchIndex, int batchTotal);
     }
 
     public interface TrustGate {
@@ -254,9 +260,11 @@ public class Session implements Runnable {
         }
 
         // 关闭"自动接收"后，先问用户是否接收（60 秒超时按拒绝处理）
+        int batchIndex = offer.optInt("batchIndex", 0);
+        int batchTotal = offer.optInt("batchTotal", 0);
         if (!prefs.autoAcceptFiles()) {
             boolean accept = fileGate != null
-                    && fileGate.askAccept(peer.deviceId, fileName, fileSize);
+                    && fileGate.askAccept(peer.deviceId, fileName, fileSize, batchIndex, batchTotal);
             if (!accept) {
                 reject(writer, fileId, "对方未接受文件");
                 return;
