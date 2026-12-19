@@ -25,8 +25,12 @@ public class P2pManager {
 
     private static final String TAG = "LanMeshP2p";
 
-    /** 收文件确认用的"设备标识"：P2P 同一时刻只有一条连接，用固定 key 就够。 */
-    private static final String P2P_GATE_ID = "p2p-remote";
+    /**
+     * 收文件确认用的"设备标识"。原来是固定值 "p2p-remote"：用户点了"本批全部接受"后
+     * 这个 key 的 2 分钟窗口与具体连接无关，断开换一台设备连上仍会被静默自动接收。
+     * 现在每次新建连接都换一个随机 key。
+     */
+    private String gateId = "p2p-remote";
 
     public static final String ST_IDLE = "idle";
     public static final String ST_OFFER_READY = "offer_ready";
@@ -43,7 +47,8 @@ public class P2pManager {
     private String state = ST_IDLE;
     private String detail = "";
     private String localCode = "";
-    private final List<String> logs = new ArrayList<String>();
+    // addLog 会被 WebRTC 回调线程调用，logs() 在主线程拷贝：必须用线程安全的实现
+    private final List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<String>();
 
     // ---- P2P 文件传输状态 ----
     private static final int P2P_CHUNK = 16 * 1024;
@@ -108,6 +113,7 @@ public class P2pManager {
 
     public void startOffer() {
         close();
+        gateId = "p2p-" + java.util.UUID.randomUUID().toString().substring(0, 8);
         setState(ST_CONNECTING, "正在准备连接二维码…");
         session = new WebRtcSession();
         session.startOffer(ctx, new SessionCallback());
@@ -116,6 +122,7 @@ public class P2pManager {
     public void acceptOffer(String code) {
         Log.i(TAG, "acceptOffer codeLen=" + (code == null ? 0 : code.length()));
         close();
+        gateId = "p2p-" + java.util.UUID.randomUUID().toString().substring(0, 8);
         setState(ST_CONNECTING, "正在准备确认码…");
         session = new WebRtcSession();
         session.acceptOffer(ctx, code, new SessionCallback());
@@ -123,7 +130,7 @@ public class P2pManager {
 
     public void applyAnswer(String code) {
         if (session == null) {
-            setState(ST_FAILED, "请先发起连接");
+            setState(ST_FAILED, "这次连接已经结束了，重新点「我来发起」或「我来加入」");
             return;
         }
         setState(ST_CONNECTING, "正在连接…");
@@ -164,6 +171,8 @@ public class P2pManager {
     // 会 closeReceive 掉上一个），所以多选必须串行排队：并发会互相踢掉会话。
     private final java.util.ArrayDeque<P2pFile> fileQueue = new java.util.ArrayDeque<P2pFile>();
     private boolean fileQueueRunning = false;
+    /** close() 时递增：把上一轮那条发送线程踢出去，别让它继续消费新队列。 */
+    private int fileQueueGen = 0;
 
     /** 兼容旧调用：单个文件也进队列（同一时刻只发一个）。 */
     public void sendFile(android.net.Uri uri, String name, long size) {
@@ -204,12 +213,18 @@ public class P2pManager {
             fileQueueRunning = true;
         }
         if (added > 1) Bus.post(Bus.P2P_LOG, "开始发送 " + added + " 个文件（依次发送）");
+        final int myGen;
+        synchronized (fileQueue) {
+            myGen = fileQueueGen;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
                 while (true) {
                     final P2pFile f;
                     synchronized (fileQueue) {
+                        // 这一轮队列已经被 close() 作废了就让位给新线程，别抢新队列的文件
+                        if (myGen != fileQueueGen) return;
                         f = fileQueue.pollFirst();
                         if (f == null) {
                             fileQueueRunning = false;
@@ -281,7 +296,9 @@ public class P2pManager {
                     long sent = 0;
                     long lastUi = 0;
                     while (in != null) {
-                        int n = in.read(buf);
+                        // 必须读满一块：接收端按 idx*chunk 定位，短读（云端 provider 常见）
+                        // 会让后面所有块整体错位，最后 SHA-256 必然不一致。
+                        int n = readFully(in, buf);
                         if (n <= 0) break;
                         byte[] payload = new byte[4 + n];
                         payload[0] = (byte) (idx >>> 24);
@@ -354,6 +371,15 @@ public class P2pManager {
             session.close();
             session = null;
         }
+        // 接收中的 .p2p-* 句柄要关掉，否则它一直留在下载目录里（索引被 setLength 撑满）
+        closeReceive();
+        // 清掉待发队列并作废当前的发送线程：否则上一轮那条线程在 ACCEPT/RESULT 等待
+        // 超时醒来后会重新读 session 字段，把旧队列里的文件发给新连上的对端。
+        synchronized (fileQueue) {
+            fileQueue.clear();
+            fileQueueGen++;
+            fileQueueRunning = false;
+        }
         if (!ST_FAILED.equals(state)) {
             setState(ST_IDLE, "");
         }
@@ -417,11 +443,23 @@ public class P2pManager {
         @Override
         public void onClosed(String reason) {
             setState(ST_IDLE, reason);
+            // 对端断开后把已关闭的 session 字段清掉，isConnected()/applyAnswer 才会走到正确分支
+            if (session != null) {
+                session.close();
+                session = null;
+            }
         }
 
         @Override
         public void onError(String message) {
             setState(ST_FAILED, message);
+            // 失败的 session 内部已经 closed，但字段还挂着它：用户再点「粘贴确认码」会走
+            // applyAnswer → session.applyAnswer → pc==null → fail() 被 closed 守卫吞掉，
+            // 没有任何回调，界面永远停在「正在连接…」。这里把字段清掉。
+            if (session != null) {
+                session.close();
+                session = null;
+            }
         }
     }
 
@@ -458,7 +496,7 @@ public class P2pManager {
                     @Override
                     public void run() {
                         NetService svc = com.jiuyue.lanmesh.core.AppCore.get(ctx).service();
-                        boolean ok = svc != null && svc.askFileAccept(P2P_GATE_ID, name, size,
+                        boolean ok = svc != null && svc.askFileAccept(gateId, name, size,
                                 bIdx, bTotal, com.jiuyue.lanmesh.core.Const.P2P_ACCEPT_WAIT_MS);
                         if (!ok) {
                             sendReject(fileId, "对方未接受文件");
@@ -603,6 +641,17 @@ public class P2pManager {
         recvName = "";
         recvSha = "";
         recvBytes = 0;
+    }
+
+    /** 尽量读满整个缓冲，只有文件尾才允许短。 */
+    private static int readFully(java.io.InputStream in, byte[] buf) throws java.io.IOException {
+        int off = 0;
+        while (off < buf.length) {
+            int r = in.read(buf, off, buf.length - off);
+            if (r < 0) break;
+            off += r;
+        }
+        return off == 0 ? -1 : off;
     }
 
     private static final String LOCAL_TYPE_OFFER = P2pSignal.TYPE_OFFER;

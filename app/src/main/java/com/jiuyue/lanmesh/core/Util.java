@@ -215,12 +215,13 @@ public final class Util {
         // '.' / '..' 本身没有非法字符，但拼成 new File(dir, "..") 就是父目录
         if (".".equals(base) || "..".equals(base)) base = "file";
         if (base.length() > 120) {
+            // 原写法 substring(0,100)+substring(dot) 在 dot ≤ 100 时不但没截断，
+            // 反而把后半段整段拼回去（100 + (len-dot) 可能比原名还长），
+            // 超过 NAME_MAX 后写入直接抛异常。这里只在扩展名很短时才保留它。
             int dot = base.lastIndexOf('.');
-            if (dot > 0) {
-                base = base.substring(0, 100) + base.substring(dot);
-            } else {
-                base = base.substring(0, 120);
-            }
+            String ext = (dot > 0 && base.length() - dot <= 20) ? base.substring(dot) : "";
+            int keep = Math.max(1, 120 - ext.length());
+            base = base.substring(0, Math.min(keep, base.length())) + ext;
         }
         return base;
     }

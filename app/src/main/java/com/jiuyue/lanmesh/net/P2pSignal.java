@@ -174,6 +174,8 @@ public class P2pSignal {
                         if (inf.needsInput() || inf.needsDictionary()) break;
                     } else {
                         out.write(buf, 0, n);
+                        // 解压炸弹防护：这段内容来自对方（粘贴/扫码），正常的信令解压后 < 16KB
+                        if (out.size() > 512 * 1024) return null;
                     }
                 }
             } catch (DataFormatException dfe) {

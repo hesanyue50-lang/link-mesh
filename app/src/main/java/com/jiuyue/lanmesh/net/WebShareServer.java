@@ -75,14 +75,18 @@ public class WebShareServer {
         if (running) return;
         for (int i = 0; i < 10; i++) {
             int candidate = DEFAULT_PORT + i;
+            ServerSocket ss = null;
             try {
-                ServerSocket ss = new ServerSocket();
+                ss = new ServerSocket();
                 ss.setReuseAddress(true);
                 ss.bind(new java.net.InetSocketAddress(candidate));
                 server = ss;
                 port = candidate;
                 break;
             } catch (Throwable ignored) {
+                // bind 失败时 ss 没人引用，只能等 GC 回收 fd；端口被占时会连着重试 10 次
+                try { if (ss != null) ss.close(); } catch (Throwable ignored2) {
+                }
             }
         }
         if (server == null) {
@@ -91,7 +95,9 @@ public class WebShareServer {
         }
         running = true;
         // 原来用无上限的 cachedThreadPool：每个连接一个线程，几百个空闲连接就能把进程拖死。
-        pool = new java.util.concurrent.ThreadPoolExecutor(4, MAX_CONN, 60L,
+        // 注意：ThreadPoolExecutor 会先把 LinkedBlockingQueue 填满再扩线程，
+        // corePoolSize=4 时实际并发永远只有 4（MAX_CONN 形同虚设）。这里把 core 直接设成上限。
+        pool = new java.util.concurrent.ThreadPoolExecutor(MAX_CONN, MAX_CONN, 60L,
                 java.util.concurrent.TimeUnit.SECONDS,
                 new java.util.concurrent.LinkedBlockingQueue<Runnable>(MAX_CONN * 2),
                 new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
@@ -167,7 +173,9 @@ public class WebShareServer {
             InputStream raw = socket.getInputStream();
             BufferedInputStream in = new BufferedInputStream(raw, 16 * 1024);
             final long deadline = System.currentTimeMillis() + HEAD_DEADLINE_MS;
-            String requestLine = readLine(in, deadline);
+            // 整个请求头的总字节预算：慢速滴流 + 每行 <256 字节就能永远占住一个 worker
+            final int[] budget = new int[]{64 * 1024};
+            String requestLine = readLine(in, deadline, budget);
             if (requestLine == null) return;
             // 路径里可能有空格（GET /a b.mp4 HTTP/1.1），所以从两端切，中间全是路径
             int sp1 = requestLine.indexOf(' ');
@@ -189,7 +197,7 @@ public class WebShareServer {
             String authHeader = null;
             String depthHeader = null;
             String line;
-            while ((line = readLine(in, deadline)) != null && line.length() > 0) {
+            while ((line = readLine(in, deadline, budget)) != null && line.length() > 0) {
                 int idx = line.indexOf(':');
                 if (idx > 0) {
                     String k = line.substring(0, idx).trim().toLowerCase(Locale.US);
@@ -323,6 +331,9 @@ public class WebShareServer {
                     sendStatus(socket, 403, "cross-origin");
                     return;
                 }
+                // 网页里没有任何入口调用它，但同网段任何人都能 curl 一发清空所有人的中转文件。
+                // 破坏性操作必须跟 /ls 一样要密码。
+                if (!requireBrowseAuth(socket, authHeader, path)) return;
                 int n = cleanupAll(ctx);
                 sendJson(socket, "{\"ok\":true,\"removed\":" + n + "}");
             } else if ("POST".equals(method) && bare.equals("/text")) {
@@ -355,7 +366,7 @@ public class WebShareServer {
     }
 
     /** 逐字节读一行。deadline 是绝对截止时间：一字节一停的连接会被直接掐掉。 */
-    private String readLine(InputStream in, long deadline) throws Exception {
+    private String readLine(InputStream in, long deadline, int[] budget) throws Exception {
         StringBuilder sb = new StringBuilder();
         int c = -1;
         while ((c = in.read()) >= 0) {
@@ -366,7 +377,12 @@ public class WebShareServer {
                 // 解析错位后 Content-Length 可以被绕过。
                 throw new java.io.IOException("header line too long");
             }
-            if ((sb.length() & 0xFF) == 0 && System.currentTimeMillis() > deadline) {
+            // 原来只在 (len & 0xFF)==0 时看表：每行都短于 256 字节就永远不检查，
+            // 一个每 20 秒发 1 字节的连接可以永久占住 worker 线程。改成每个字节都判。
+            if (budget != null && --budget[0] < 0) {
+                throw new java.io.IOException("header too large");
+            }
+            if (System.currentTimeMillis() > deadline) {
                 throw new java.io.IOException("slow request");
             }
         }
@@ -755,9 +771,13 @@ public class WebShareServer {
         if (range != null && range.startsWith("bytes=")) {
             hasRange = true;
             try {
-                String spec = range.substring(6).split(",")[0].trim();
+                String spec = range.substring(6).trim();
                 int dash = spec.indexOf('-');
-                if (dash >= 0) {
+                if (spec.indexOf(',') >= 0 || dash < 0) {
+                    // 多段 Range（bytes=0-0,2-3）不支持；没有 '-' 的（bytes=abc）是非法值。
+                    // 两者都按 RFC 7233 直接忽略 Range 回整份 200，而不是回一个语义错误的 206。
+                    hasRange = false;
+                } else {
                     String a = spec.substring(0, dash).trim();
                     String b = spec.substring(dash + 1).trim();
                     if (a.length() == 0 && b.length() > 0) {
@@ -909,6 +929,10 @@ public class WebShareServer {
             long left = length;
             boolean complete = length == 0;
             byte[] buf = new byte[256 * 1024];
+            // 上传 body 也给个绝对截止：只靠 30s 的 per-read 超时，一个每 25 秒发 1 字节
+            // 的连接能把 worker 线程和这个文件名的锁永久占住。按 32KB/s 的底线算。
+            long upDeadline = System.currentTimeMillis() + 120000L
+                    + (length / (32 * 1024)) * 1000L;
             try {
                 if (offset > 0) out.seek(offset); else out.setLength(0);
                 while (left > 0) {
@@ -916,25 +940,29 @@ public class WebShareServer {
                     if (r < 0) break;
                     out.write(buf, 0, r);
                     left -= r;
+                    if (System.currentTimeMillis() > upDeadline) break;
                 }
                 complete = left == 0;
             } finally {
                 out.close();
             }
             if (!complete) {
-                // 客户端中途断开（网页取消/网络断）：半截文件不能当收全了入库
-                try { target.delete(); } catch (Throwable ignored) {}
+                // 客户端中途断开（网页点「暂停」就是 xhr.abort）：保留半截文件，
+                // 「继续」时浏览器先问 /upload/size 再带 offset 续传。
+                // 原来这里直接 delete，导致续传永远从头开始（这个功能等于不存在）。
+                // 注意：不能把半截文件当收全了入库（下面 return 前不 addFileMessage）。
                 sendStatus(socket, 400, "incomplete body");
                 return;
             }
-            if (offset <= 0) addFileMessage(guest, target);
+            addFileMessage(guest, target);
             String json = "{\"ok\":true,\"name\":\"" + target.getName().replace("\"", "")
                     + "\",\"size\":" + target.length() + "}";
             sendJson(socket, json);
-            if (offset <= 0) {
-                Bus.post(Bus.TOAST, "浏览器上传: " + target.getName()
-                        + " (" + Util.humanSize(target.length()) + ")");
-            }
+            Bus.post(Bus.TOAST, "浏览器上传: " + target.getName()
+                    + " (" + Util.humanSize(target.length()) + ")");
+            // 这个 Map 只增不删的话，任意名字上传一次就永久留一条（接口无鉴权）。
+            // 清空前先看一下大小：正常并发上传不会超过几百个名字。
+            if (UP_LOCKS.size() > 256) UP_LOCKS.clear();
         }
     }
 

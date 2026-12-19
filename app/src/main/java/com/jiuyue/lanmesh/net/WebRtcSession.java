@@ -95,11 +95,14 @@ public class WebRtcSession {
                 Log.w(TAG, "p2p connect timeout");
                 int srflx = 0;
                 int host = 0;
-                if (localSignal != null) {
-                    for (P2pSignal.IceEntry e : localSignal.ice) {
-                        if (e.candidate == null) continue;
-                        if (e.candidate.contains(" typ srflx")) srflx++;
-                        else if (e.candidate.contains(" typ host")) host++;
+                P2pSignal sig = localSignal;
+                if (sig != null) {
+                    synchronized (sig) { // 候选可能还在从信令线程追加，遍历要加锁
+                        for (P2pSignal.IceEntry e : sig.ice) {
+                            if (e.candidate == null) continue;
+                            if (e.candidate.contains(" typ srflx")) srflx++;
+                            else if (e.candidate.contains(" typ host")) host++;
+                        }
                     }
                 }
                 String why = srflx == 0
@@ -306,6 +309,15 @@ public class WebRtcSession {
                     if (callback != null) callback.onConnected();
                 } else if (st == DataChannel.State.CLOSED && !closed) {
                     if (callback != null) callback.onClosed("连接已关闭");
+                    // 对端关闭后把 PeerConnection / 候选 socket 一起释放掉：
+                    // 原来只回调不改状态，connected 仍为 true，连接对象一直挂着。
+                    // 放到主线程做，避免在 WebRTC 自己的回调线程里 dispose。
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            close();
+                        }
+                    });
                 }
             }
 
@@ -339,20 +351,25 @@ public class WebRtcSession {
     public boolean sendFrame(int type, byte[] payload) {
         if (!isConnected()) return false;
         try {
-            // 背压：SCTP 发送缓冲超过 1MB 时等待，避免内存暴涨/延迟飙升
-            long waited = 0;
-            synchronized (sendLock) {
-                while (!closed && dc != null && dc.bufferedAmount() > HIGH_WATER) {
-                    try {
-                        sendLock.wait(200);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return false;
-                    }
-                    waited += 200;
-                    if (waited > 60000) {
-                        Log.w(TAG, "send backpressure timeout");
-                        return false;
+            // 背压：SCTP 发送缓冲超过 1MB 时等待，避免内存暴涨/延迟飙升。
+            // 但主线程不能等：正在传大文件时（发送线程不停灌数据）用户在输入框点发送，
+            // 主线程会在这里 wait 最长 60 秒 → ANR。主线程只做尽力发送（一条文本量很小）。
+            boolean onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper();
+            if (!onMain) {
+                long waited = 0;
+                synchronized (sendLock) {
+                    while (!closed && dc != null && dc.bufferedAmount() > HIGH_WATER) {
+                        try {
+                            sendLock.wait(200);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return false;
+                        }
+                        waited += 200;
+                        if (waited > 60000) {
+                            Log.w(TAG, "send backpressure timeout");
+                            return false;
+                        }
                     }
                 }
             }
@@ -510,9 +527,13 @@ public class WebRtcSession {
 
         @Override
         public void onIceCandidate(IceCandidate iceCandidate) {
-            if (localSignal != null && iceCandidate.sdp != null) {
-                localSignal.ice.add(new P2pSignal.IceEntry(
-                        iceCandidate.sdp, iceCandidate.sdpMid, iceCandidate.sdpMLineIndex));
+            P2pSignal sig = localSignal;
+            if (sig != null && iceCandidate != null && iceCandidate.sdp != null) {
+                // 写方必须和 compactIce() 的读方用同一把锁，否则快照时可能 CME
+                synchronized (sig) {
+                    sig.ice.add(new P2pSignal.IceEntry(
+                            iceCandidate.sdp, iceCandidate.sdpMid, iceCandidate.sdpMLineIndex));
+                }
             }
         }
 

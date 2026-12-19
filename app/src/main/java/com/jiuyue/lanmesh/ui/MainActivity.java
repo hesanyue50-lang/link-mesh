@@ -60,6 +60,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private static final int REQ_CAMERA = 4303;
     private boolean pendingScanAnswer = false;
     private static final String STATE_TAB = "current_tab";
+    private static final String STATE_SCAN_ANSWER = "scan_answer";
 
     private static final int TAB_LAN = 0;
     private static final int TAB_P2P = 1;
@@ -121,6 +122,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private com.jiuyue.lanmesh.ui.AnimSwitch swAutoClip;
     private TextView tvEncPass;
     private boolean updatingEnc;
+    private boolean updatingAutoClip;
     private boolean updatingAutoAccept = false;
     private TextView tvDownloadHint;
     private TextView tvSaveTree;
@@ -142,13 +144,18 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private String cachedTreeUriForName;
     /** LocalSend 列表没有 TTL 推送，靠定时 sync + 自己周期性 announce 维持 */
     private final android.os.Handler lsTickHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int lsTickCount;
     private final Runnable lsTick = new Runnable() {
         @Override
         public void run() {
             syncLsPeers();
-            com.jiuyue.lanmesh.net.ls.LsDiscovery d = core.lsDiscovery();
-            if (d != null) d.announce();
-            lsTickHandler.postDelayed(this, 45000);
+            // announce 保持 ~40 秒一次；但 syncLsPeers 必须比 Peer 的 30 秒过期窗口更密，
+            // 否则已发现的 LocalSend 设备每 45 秒里有 15 秒会被显示成"现在不在线"。
+            if ((lsTickCount++ % 4) == 0) {
+                com.jiuyue.lanmesh.net.ls.LsDiscovery d = core.lsDiscovery();
+                if (d != null) d.announce();
+            }
+            lsTickHandler.postDelayed(this, 10000);
         }
     };
     private String cachedTreeName;
@@ -172,8 +179,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             AppCore.lastTabMemory = -1; // 只用于本次 recreate，用完即清
         } else if (savedInstanceState != null) {
             currentTab = savedInstanceState.getInt(STATE_TAB, TAB_LAN);
-        } else {
-            int home = core.prefs.homePage();
+        } else {            int home = core.prefs.homePage();
             if (core.prefs.pageHidden().contains(home)) {
                 home = TAB_LAN;
                 for (int k : core.prefs.pageOrder()) {
@@ -185,6 +191,15 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             }
             currentTab = home;
         }
+        // 相机权限弹窗期间被系统重建：这个标志只存字段的话会丢，
+        // 回调里就会把「应答」当成「加入」去解析对方的确认码。
+        if (savedInstanceState != null) {
+            pendingScanAnswer = savedInstanceState.getBoolean(STATE_SCAN_ANSWER, false);
+        }
+
+        // 低版本没有 P2P：钳位必须放在 setupPager() 之前，否则 pager 已经按 P2P 下标
+        // 记了 pendingPage，首帧布局后会先落到 P2P 页并弹「系统版本过低」，再被弹回首页。
+        if (currentTab == TAB_P2P && Build.VERSION.SDK_INT < Const.MIN_P2P_API) currentTab = TAB_LAN;
 
         setupLanPage();
         setupP2pPage();
@@ -192,7 +207,6 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         setupToolsPage();
         setupPager();
 
-        if (currentTab == TAB_P2P && Build.VERSION.SDK_INT < Const.MIN_P2P_API) currentTab = TAB_LAN;
         if (core.prefs.clipSyncEnabled()) applyClipSync(true);
         ensureService();
         ensureLsDiscovery();
@@ -819,8 +833,24 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 public void onClick(View v) {
                     boolean on = !core.prefs.autoClipFromWeb();
                     core.prefs.setAutoClipFromWeb(on);
+                    updatingAutoClip = true;
                     swAutoClip.setChecked(on);
+                    updatingAutoClip = false;
                     Ui.toast(MainActivity.this, on
+                            ? "网页消息会自动复制到剪贴板"
+                            : "已关闭：网页消息不再改剪贴板");
+                }
+            });
+        }
+        // AnimSwitch 构造函数里会 setClickable(true)，所以点开关本体也能翻转——
+        // 但这两个开关原来没挂 OnCheckedChangeListener，点了只改视觉、不写 prefs。
+        if (swAutoClip != null) {
+            swAutoClip.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                    if (updatingAutoClip) return;
+                    core.prefs.setAutoClipFromWeb(checked);
+                    Ui.toast(MainActivity.this, checked
                             ? "网页消息会自动复制到剪贴板"
                             : "已关闭：网页消息不再改剪贴板");
                 }
@@ -834,6 +864,21 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 @Override
                 public void onClick(View v) {
                     toggleEncryption();
+                }
+            });
+        }
+        if (swEnc != null) {
+            swEnc.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                    if (updatingEnc) return;
+                    if (checked == core.prefs.encEnabled()) return;
+                    toggleEncryption();
+                    // toggleEncryption 可能弹确认框或跳去设口令：先把开关对齐回真实状态，
+                    // 等用户确认后再由 updateDownloadSettings() 把它拨正
+                    updatingEnc = true;
+                    swEnc.setChecked(core.prefs.encEnabled());
+                    updatingEnc = false;
                 }
             });
         }
@@ -1210,12 +1255,17 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private void updateBatteryState() {
         if (tvBatteryState == null) return;
+        if (Build.VERSION.SDK_INT < 23) {
+            // API 19-22 没有「忽略电池优化」这个概念：原来固定显示红字「未允许」，
+            // 而点进去又说「当前系统版本无需单独设置」。
+            tvBatteryState.setText("无需设置");
+            tvBatteryState.setTextColor(getResources().getColor(R.color.accent));
+            return;
+        }
         boolean ok = false;
         try {
-            if (Build.VERSION.SDK_INT >= 23) {
-                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-                ok = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
-            }
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            ok = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
         } catch (Throwable ignored) {
         }
         tvBatteryState.setText(ok ? "已允许" : "未允许");
@@ -1445,7 +1495,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             updatingEnc = false;
         }
         if (swAutoClip != null) {
+            updatingAutoClip = true;
             swAutoClip.setChecked(core.prefs.autoClipFromWeb());
+            updatingAutoClip = false;
         }
         if (tvEncPass != null) {
             String p = core.prefs.encPass();
@@ -1505,8 +1557,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         NetService svcForPort = core.service();
         int webPort = svcForPort == null ? 0 : svcForPort.getWebPort();
         boolean webOn = svcForPort != null && svcForPort.isWebShareRunning();
-        tvAddress.setText((cachedIp == null ? "无 Wi-Fi" : cachedIp) + ":" + port
-                + ((cachedIp == null || !webOn || webPort <= 0) ? "" : " · 网页 " + cachedIp + ":" + webPort));
+        if (port <= 0) {
+            // 局域网关掉时 getPort() 返回 0，别显示成 10.0.0.5:0
+            tvAddress.setText((cachedIp == null ? "无 Wi-Fi" : cachedIp) + " · 局域网传输已关闭");
+        } else {
+            tvAddress.setText((cachedIp == null ? "无 Wi-Fi" : cachedIp) + ":" + port
+                    + ((cachedIp == null || !webOn || webPort <= 0)
+                    ? "" : " · 网页 " + cachedIp + ":" + webPort));
+        }
         updateBatteryState();
         updateDownloadSettings();
         tvAbout.setText("Link Mesh " + versionName() + "\n"
@@ -1828,6 +1886,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt(STATE_TAB, currentTab);
+        outState.putBoolean(STATE_SCAN_ANSWER, pendingScanAnswer);
     }
 
     // ---------------- 生命周期 ----------------
@@ -1875,6 +1934,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         syncP2pUi();
         requestNotificationPermission();
         replayPendingFileRequests();
+        replayPendingTrust();
     }
 
     @Override
@@ -1898,32 +1958,53 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         super.onDestroy();
     }
 
+    /** LocalSend 发现的监听：每次重建都新建一份绑到当前 Activity。 */
+    private com.jiuyue.lanmesh.net.ls.LsDiscovery.Listener lsListener() {
+        return new com.jiuyue.lanmesh.net.ls.LsDiscovery.Listener() {
+            @Override
+            public void onDevicesChanged() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        syncLsPeers();
+                    }
+                });
+            }
+
+            @Override
+            public void onAnnounceWanted() {
+                com.jiuyue.lanmesh.net.ls.LsDiscovery x = core.lsDiscovery();
+                if (x != null) x.announce();
+            }
+        };
+    }
+
+    private com.jiuyue.lanmesh.net.ls.LsServer.Callback lsCallback() {
+        return new com.jiuyue.lanmesh.net.ls.LsServer.Callback() {
+            @Override
+            public void onFileReceived(String alias, String remoteIp,
+                                       String fileName, long size,
+                                       java.io.File saved, String error) {
+                handleLsIncoming(remoteIp, fileName, size, saved, error);
+            }
+        };
+    }
+
     /** LocalSend 发现：加入 224.0.0.167:53317，把对端并进设备列表。 */
     private void ensureLsDiscovery() {
-        if (core.lsDiscovery() != null) {
+        com.jiuyue.lanmesh.net.ls.LsDiscovery cur = core.lsDiscovery();
+        if (cur != null) {
+            // 重建（转屏/切主题）后必须把监听换到当前实例上：原来的匿名 listener 捕的是
+            // 旧 Activity，AppCore 单例一直持有它 → 旧实例泄漏；新界面收不到 onDevicesChanged；
+            // handleLsIncoming 里 isDestroyed() 直接 return → 收到的文件静默丢失。
+            cur.setListener(lsListener());
+            startLsServer();
             syncLsPeers();
             return;
         }
         try {
             com.jiuyue.lanmesh.net.ls.LsDiscovery d =
-                    new com.jiuyue.lanmesh.net.ls.LsDiscovery(this,
-                            new com.jiuyue.lanmesh.net.ls.LsDiscovery.Listener() {
-                                @Override
-                                public void onDevicesChanged() {
-                                    runOnUiThread(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            syncLsPeers();
-                                        }
-                                    });
-                                }
-
-                                @Override
-                                public void onAnnounceWanted() {
-                                    com.jiuyue.lanmesh.net.ls.LsDiscovery x = core.lsDiscovery();
-                                    if (x != null) x.announce();
-                                }
-                            });
+                    new com.jiuyue.lanmesh.net.ls.LsDiscovery(this, lsListener());
             core.attachLsDiscovery(d);
             d.start();
             d.announce();
@@ -1935,18 +2016,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     /** LocalSend 接收端：在 53317 上提供 v2 API，官方客户端可以直接传给我们。 */
     private void startLsServer() {
-        if (core.lsServer() != null) return;
+        com.jiuyue.lanmesh.net.ls.LsServer cur = core.lsServer();
+        if (cur != null) {
+            cur.setCallback(lsCallback());
+            return;
+        }
         try {
             com.jiuyue.lanmesh.net.ls.LsServer sv =
-                    new com.jiuyue.lanmesh.net.ls.LsServer(this,
-                            new com.jiuyue.lanmesh.net.ls.LsServer.Callback() {
-                                @Override
-                                public void onFileReceived(String alias, String remoteIp,
-                                                           String fileName, long size,
-                                                           java.io.File saved, String error) {
-                                    handleLsIncoming(remoteIp, fileName, size, saved, error);
-                                }
-                            });
+                    new com.jiuyue.lanmesh.net.ls.LsServer(this, lsCallback());
             core.attachLsServer(sv);
             sv.start();
         } catch (Throwable t) {
@@ -2017,6 +2094,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             m.progress = 100;
             m.transferMode = "localsend";
             core.messages.append(m);
+            // 聊天页靠 MESSAGE_NEW 追加消息（MessageStore.append 自己不发事件），
+            // 不发的话：正在看这个设备的聊天页会一直看不到这条，退出重进才出现。
+            Bus.post(Bus.MESSAGE_NEW, m);
             Bus.toast("收到 " + fileName + (saved == null ? "" : "  " + saved.getParent()));
             refresh();
         } catch (Throwable t) {
@@ -2078,6 +2158,11 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (s != null) s.setWebShareEnabled(enable);
         refreshTools();
         refresh();
+        if (enable && !isWebRunning()) {
+            // 10 个端口全被占时 NetService 会把 pref 复位并且不抛异常：不能照样说"已开启"
+            Ui.toast(MainActivity.this, "网页端启动失败：端口被占用了");
+            return;
+        }
         Ui.toast(MainActivity.this, enable ? "网页端已开启" : "网页端已关闭，中转文件已清理");
     }
 
@@ -2234,6 +2319,11 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 return;
             }
             if (host == null || host.length() == 0 || port <= 0) throw new IllegalArgumentException("bad");
+            // 端口上界也要校验（手动输入那条路有）：99999 的二维码会被永久写进设备表
+            if (port > 65535) throw new IllegalArgumentException("bad");
+            if (host.indexOf('/') >= 0 || host.indexOf(' ') >= 0 || host.indexOf('|') >= 0) {
+                throw new IllegalArgumentException("bad");
+            }
             core.peers.upsert(id, nick, host, port, Peer.SRC_MANUAL);
             refresh();
             Ui.toast(this, "已添加 " + (nick == null || nick.length() == 0 ? "设备" : nick));
@@ -2778,9 +2868,26 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         });
     }
 
+    /** 同一个请求对象只弹一次：Bus 事件与回前台补齐可能送来同一个。 */
+    private final java.util.Set<NetService.TrustRequest> seenTrustRequests =
+            java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<NetService.TrustRequest, Boolean>());
+
     private void enqueueTrust(NetService.TrustRequest req) {
+        if (req == null) return;
+        if (!seenTrustRequests.add(req)) return;
         trustQueue.add(req);
         showNextTrust();
+    }
+
+    /** 回前台补齐：Bus 事件在 App 不在前台时会丢，信任弹窗不能像以前那样永久消失。 */
+    private void replayPendingTrust() {
+        NetService s = core.service();
+        if (s == null) return;
+        try {
+            for (NetService.TrustRequest r : s.pendingTrustRequests()) enqueueTrust(r);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void showNextTrust() {
@@ -2805,12 +2912,23 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     }
                 });
         // 点外部/返回键也能关掉：不复位标志的话 trustShowing 永久为 true，
-        // 之后所有信任请求都只入队不弹窗，对端一直等到超时
+        // 之后所有信任请求都只入队不弹窗，对端一直等到超时。
+        // 注意：关掉弹窗≠拒绝——原来这里走 answer(req,false) 会往 deny 名单写一条
+        // 永久记录（而且没有解除入口），误触一下这台设备就再也连不上了。改成"没作答"。
         if (dlg != null) {
             dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
                 @Override
                 public void onDismiss(android.content.DialogInterface dialog) {
-                    if (trustShowing) answer(req, false);
+                    if (!trustShowing) return;
+                    trustShowing = false;
+                    NetService s = core.service();
+                    if (s != null) s.dismissTrust(req.deviceId);
+                    pageRow.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showNextTrust();
+                        }
+                    });
                 }
             });
         }
@@ -2967,7 +3085,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     History.Entry e = (History.Entry) p.getItemAtPosition(pos);
                     if (e == null) return;
                     if (e.dir == History.DIR_RECV && e.ok && e.localPath != null) {
-                        openLocal(new File(e.localPath));
+                        openAnyPath(e.localPath);
                     } else if (e.dir == History.DIR_SEND && e.peerId != null) {
                         resendEntry(e);
                     }
@@ -3142,6 +3260,28 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             sent++;
         }
         if (sent > 0 && adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    /**
+     * 传输记录里的 localPath 可能是 content://（用户在设置里选了系统保存目录时，
+     * Session.copyToTree 返回的就是这种 URI）。原来一律 new File(path).exists()，
+     * 于是这类记录点了永远是「文件已不在原位置」。
+     */
+    private void openAnyPath(String p) {
+        if (p == null || p.length() == 0) return;
+        if (p.startsWith("content://")) {
+            try {
+                android.net.Uri u = android.net.Uri.parse(p);
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(u, guessMime(p));
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Throwable t) {
+                Ui.toast(this, "没有能打开它的应用");
+            }
+            return;
+        }
+        openLocal(new File(p));
     }
 
     private void openLocal(File f) {

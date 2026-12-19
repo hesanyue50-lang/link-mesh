@@ -153,7 +153,11 @@ public class MessageAdapter extends BaseAdapter {
             h.fileActions.setVisibility(running ? View.VISIBLE : View.GONE);
             if (running) {
                 boolean peerPaused = pausedState && "对方已暂停".equals(m.error);
-                h.btnPauseResume.setVisibility(peerPaused ? View.GONE : View.VISIBLE);
+                // LocalSend 上传没有暂停这回事：别显示一个点了没用的按钮
+                com.jiuyue.lanmesh.net.NetService svc0 =
+                        com.jiuyue.lanmesh.core.AppCore.get(ctx).service();
+                boolean pausable = svc0 == null || svc0.transfers().canPause(m.fileId);
+                h.btnPauseResume.setVisibility((peerPaused || !pausable) ? View.GONE : View.VISIBLE);
                 h.btnPauseResume.setText(pausedState ? "继续" : "暂停");
                 h.btnPauseResume.setOnClickListener(new View.OnClickListener() {
                     @Override

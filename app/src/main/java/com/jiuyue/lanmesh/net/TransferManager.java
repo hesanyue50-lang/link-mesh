@@ -51,6 +51,8 @@ public class TransferManager {
         public final ChatMessage msg;
         public volatile boolean cancelled = false;
         public volatile boolean paused = false;
+        /** LocalSend 传输没有暂停这个概念（协议没有这回事），UI 要据此禁用暂停按钮。 */
+        public volatile boolean canPause = true;
         public volatile Socket socket;
         public long total;
         public long bytes;
@@ -359,7 +361,10 @@ public class TransferManager {
             }
         }
         if (key != null) {
-            String hit = shaCache().get(key);
+            String hit;
+            synchronized (this) {
+                hit = shaCache().get(key);
+            }
             if (hit != null && hit.length() == 64) return hit;
         }
         InputStream in = openInput(uri, path);
@@ -376,10 +381,24 @@ public class TransferManager {
         retainTemp(path);
         // LocalSend 对端不跑我们的帧协议，走它的 HTTP API（明文 HTTP，无法加密）
         if (peer != null && peer.isLocalSend()) {
+            // LocalSend 的 HTTP 上传没有暂停/继续，UI 那边不要再显示一个点了没用的暂停按钮
+            job.canPause = false;
             if (prefs.encEnabled()) {
+                // 这里是工作线程（sendFile 直接 new Thread），抛出未捕获异常会直接把进程带走，
+                // 所以必须走「标记失败」的正常收尾路径，并把自己从 jobs 表里摘掉。
+                msg.status = ChatMessage.ST_FAILED;
+                msg.error = "已开启传输加密，而 LocalSend 设备只支持明文传输。要发给它请先关闭加密";
+                msg.speed = 0;
+                try {
+                    store.update(msg);
+                } catch (Throwable ignored) {
+                }
+                Bus.post(Bus.MESSAGE_UPDATED, msg);
+                Bus.toast("发送失败：" + msg.error);
+                recordHistory(peer, msg);
+                unregister(job);
                 releaseTemp(path);
-                throw new IllegalStateException(
-                        "已开启传输加密，但 LocalSend 设备只支持明文传输。要发给它请先关闭加密");
+                return;
             }
             try {
                 sendViaLocalSend(peer, msg, uri, path, job);
@@ -437,8 +456,11 @@ public class TransferManager {
             writer.writeJson(Protocol.T_FILE_OFFER, offer);
 
             // 3) 等接收方给出已收到的块位图（断点续传）
+            // 接收方在后台时最长会等用户 10 分钟（Const.BG_FILE_WAIT_MS）才点"接受"，
+            // 发送端这里只给 65 秒的话，那个"后台等确认"的功能等于没用：必超时失败。
+            socket.setSoTimeout((int) (Const.BG_FILE_WAIT_MS + 5000));
             java.util.BitSet received = new java.util.BitSet();
-            long deadline = System.currentTimeMillis() + Const.SOCKET_TIMEOUT_MS;
+            long deadline = System.currentTimeMillis() + Const.BG_FILE_WAIT_MS;
             while (true) {
                 Protocol.Frame f = reader.read();
                 if (f == null) throw new IllegalStateException("连接被中断");
@@ -464,25 +486,35 @@ public class TransferManager {
             long skipped = 0;
             int totalChunks = (int) ((msg.fileSize + chunk - 1) / chunk);
             int startChunk = 0;
+            boolean allReceived = false;
             if (!received.isEmpty()) {
                 // 找到第一个未收到的块；它之前的都要跳过
                 while (startChunk < totalChunks && received.get(startChunk)) startChunk++;
-                skipped = (long) startChunk * chunk;
-                long remain = skipped;
-                byte[] skipBuf = new byte[64 * 1024];
-                while (remain > 0) {
-                    long n = in.skip(remain);
-                    if (n <= 0) {
-                        // 有些 provider 的流 skip() 恒返回 0。原来退化成一次读 1 字节，
-                        // 断点续传 2GB 就要几百万次系统调用，界面像卡死。
-                        int want = (int) Math.min(skipBuf.length, remain);
-                        int r = in.read(skipBuf, 0, want);
-                        if (r < 0) break;
-                        n = r;
+                allReceived = startChunk >= totalChunks;
+                if (allReceived) {
+                    // 对端已经收齐了所有块，只是没等到 FILE_DONE（最后一块之后断线）。
+                    // 这时不能按 totalChunks*chunk 去 skip：那个偏移大于文件长度，
+                    // skip 拿不到那么多字节就会判「源文件读取不完整」，于是这类文件
+                    // 永远续传失败。直接跳过数据阶段，重发 FILE_DONE 让对端校验。
+                    skipped = msg.fileSize;
+                } else {
+                    skipped = (long) startChunk * chunk;
+                    long remain = skipped;
+                    byte[] skipBuf = new byte[64 * 1024];
+                    while (remain > 0) {
+                        long n = in.skip(remain);
+                        if (n <= 0) {
+                            // 有些 provider 的流 skip() 恒返回 0。原来退化成一次读 1 字节，
+                            // 断点续传 2GB 就要几百万次系统调用，界面像卡死。
+                            int want = (int) Math.min(skipBuf.length, remain);
+                            int r = in.read(skipBuf, 0, want);
+                            if (r < 0) break;
+                            n = r;
+                        }
+                        remain -= n;
                     }
-                    remain -= n;
+                    if (remain > 0) throw new IllegalStateException("源文件读取不完整，无法续传");
                 }
-                if (remain > 0) throw new IllegalStateException("源文件读取不完整，无法续传");
             }
             job.bytes = skipped;
             long sent = skipped;
@@ -490,7 +522,7 @@ public class TransferManager {
             long lastUi = 0;
             long lastPing = 0;
             boolean pausedPosted = false;
-            while (!job.cancelled) {
+            while (!job.cancelled && !allReceived) {
                 if (job.paused) {
                     if (!pausedPosted) {
                         pausedPosted = true;
@@ -559,8 +591,9 @@ public class TransferManager {
             done.put("size", msg.fileSize);
             writer.writeJson(Protocol.T_FILE_DONE, done);
 
-            // 校验 1GB 文件需要时间，这里放宽到 120 秒
-            socket.setSoTimeout(120000);
+            // 校验大文件要时间：按每 MB 1 秒追加，120 秒起、30 分钟封顶
+            int resultWait = 120000 + (int) Math.min(1800000L - 120000L, msg.fileSize / 1048576L * 1000L);
+            socket.setSoTimeout(Math.max(120000, resultWait));
             boolean ok = false;
             String resultSha = digest;
             String err = "";
@@ -592,15 +625,25 @@ public class TransferManager {
             store.update(msg);
             Bus.post(Bus.MESSAGE_UPDATED, msg);
         } catch (Throwable t) {
-            Log.w(TAG, "send file failed", t);
-            failReason = describe(t);
-            msg.status = ChatMessage.ST_FAILED;
-            msg.error = failReason;
-            msg.speed = 0;
-            store.update(msg);
-            Bus.post(Bus.MESSAGE_UPDATED, msg);
-            recordHistory(peer, msg);
-            Bus.toast("发送失败：" + failReason);
+            // 用户点「取消」会 socket.close()，传输线程随即抛 SocketException / IOException。
+            // 不判 cancelled 的话会把刚写好的「已取消」改写成「发送失败：Socket closed」。
+            if (job.cancelled) {
+                msg.status = ChatMessage.ST_CANCELLED;
+                msg.error = "已取消";
+                msg.speed = 0;
+                store.update(msg);
+                Bus.post(Bus.MESSAGE_UPDATED, msg);
+            } else {
+                Log.w(TAG, "send file failed", t);
+                failReason = describe(t);
+                msg.status = ChatMessage.ST_FAILED;
+                msg.error = failReason;
+                msg.speed = 0;
+                store.update(msg);
+                Bus.post(Bus.MESSAGE_UPDATED, msg);
+                recordHistory(peer, msg);
+                Bus.toast("发送失败：" + failReason);
+            }
         } finally {
             Util.closeQuietly(in);
             if (socket != null) {
@@ -773,12 +816,19 @@ public class TransferManager {
     public boolean pause(String fileId) {
         Job job = findJob(fileId);
         if (job == null || job.cancelled) return false;
+        if (!job.canPause) return false;
         job.paused = true;
         job.msg.status = ChatMessage.ST_PAUSED;
         job.msg.speed = 0;
         if (store != null) store.update(job.msg);
         Bus.post(Bus.MESSAGE_UPDATED, job.msg);
         return true;
+    }
+
+    /** 这条传输能不能暂停（LocalSend 上传不支持）。 */
+    public boolean canPause(String fileId) {
+        Job job = findJob(fileId);
+        return job != null && !job.cancelled && job.canPause;
     }
 
     /** 继续：恢复发送/接收循环。 */

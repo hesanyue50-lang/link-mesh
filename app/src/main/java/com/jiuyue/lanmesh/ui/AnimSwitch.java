@@ -46,7 +46,13 @@ public class AnimSwitch extends CompoundButton {
     public void setChecked(boolean checked) {
         boolean changed = isChecked() != checked;
         super.setChecked(checked);
-        if (changed) animateTo(checked ? 1f : 0f);
+        if (!changed) return;
+        // 监听器里可能又把状态改了回去（需要二次确认的开关：点了先弹确认框，
+        // 没确认前 setChecked(false) 复位）。CompoundButton 在 onCheckedChanged
+        // 返回之后不会再 setChecked，这时如果照传入的 checked 播动画，
+        // 滑块会被重新推回"开"——实际状态却是关的，肉眼看到的就是开关卡在开。
+        boolean actual = isChecked();
+        if (actual == checked) animateTo(actual ? 1f : 0f);
     }
 
     private void animateTo(float target) {

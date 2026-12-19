@@ -44,7 +44,7 @@ public class LsDiscovery {
     }
 
     private final Context ctx;
-    private final Listener listener;
+    private volatile Listener listener;
     private volatile MulticastSocket socket;
     private volatile WifiManager.MulticastLock lock;
     private volatile Thread thread;
@@ -57,6 +57,14 @@ public class LsDiscovery {
     public LsDiscovery(Context ctx, Listener listener) {
         this.ctx = ctx.getApplicationContext();
         this.listener = listener;
+    }
+
+    /**
+     * 重新挂监听。Activity 转屏/重建后必须换掉，否则旧实例被这个单例永久持有，
+     * 新界面也收不到 onDevicesChanged（列表要等 45 秒才刷新）。
+     */
+    public void setListener(Listener l) {
+        this.listener = l;
     }
 
     public synchronized void start() {

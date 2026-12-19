@@ -157,10 +157,12 @@ public class NetService extends Service {
         scheduleHousekeeping();
         if (prefs.lanEnabled()) {
             acquireKeepAlive();
-            startServer();
-            startDiscovery();
-            startPortMapping();
-            if (prefs.webShareEnabled()) startWebShare();
+            // 端口全被占时不要照样对外宣告一个连不上的端口
+            if (startServer()) {
+                startDiscovery();
+                startPortMapping();
+                if (prefs.webShareEnabled()) startWebShare();
+            }
         }
         Log.i(TAG, "service started, tcp port=" + port);
     }
@@ -189,6 +191,17 @@ public class NetService extends Service {
             Log.w(TAG, "stopForeground failed", t);
         }
         releaseKeepAlive();
+        // onDestroy 少了这两件事：续约线程还在拿着已销毁的 Service 往路由器打；
+        // 53317 的 LocalSend 服务与组播锁也还开着（只有关开关才停）
+        PortMapper.stopRenew();
+        try {
+            com.jiuyue.lanmesh.core.AppCore ac = com.jiuyue.lanmesh.core.AppCore.get(this);
+            com.jiuyue.lanmesh.net.ls.LsServer ls = ac.lsServer();
+            if (ls != null) ls.stop();
+            com.jiuyue.lanmesh.net.ls.LsDiscovery lsd = ac.lsDiscovery();
+            if (lsd != null) lsd.stop();
+        } catch (Throwable ignored) {
+        }
         if (webShare != null) webShare.stop();
         if (nsd != null) nsd.stop();
         if (beacon != null) beacon.stop();
@@ -394,8 +407,8 @@ public class NetService extends Service {
 
     // ---------------- TCP 服务端 ----------------
 
-    private synchronized void startServer() {
-        if (server != null && !server.isClosed()) return;
+    private synchronized boolean startServer() {
+        if (server != null && !server.isClosed()) return true;
         for (int i = 0; i < Const.PORT_SCAN_RANGE; i++) {
             int candidate = Const.DEFAULT_TCP_PORT + i;
             ServerSocket ss = null;
@@ -418,7 +431,7 @@ public class NetService extends Service {
         if (server == null) {
             Log.e(TAG, "no free port, LAN server disabled");
             Bus.toast("无法监听局域网端口，请重启 App");
-            return;
+            return false;
         }
         Thread t = new Thread(new Runnable() {
             @Override
@@ -428,6 +441,7 @@ public class NetService extends Service {
         }, "lanmesh-accept");
         t.setDaemon(true);
         t.start();
+        return true;
     }
 
     /** 同时处理的入站连接上限 */
@@ -487,7 +501,10 @@ public class NetService extends Service {
     }
 
     public int getPort() {
-        return port;
+        // 关掉局域网开关后 server 已置空，但 port 还留着 45900：
+        // 「我的二维码」/ 设置页就会拼出一个没人监听的地址。
+        ServerSocket s = server;
+        return (s != null && !s.isClosed()) ? port : 0;
     }
 
     /**
@@ -502,6 +519,9 @@ public class NetService extends Service {
         worker.post(new Runnable() {
             @Override
             public void run() {
+                // worker 会被阻塞式连接（手动添加最长 65 秒）占住：入队时开关是开的，
+                // 轮到它执行时可能已经关了，所以进线程后再判一次。
+                if (!prefs.lanEnabled()) return;
                 if (nsd != null) {
                     nsd.stop();
                     nsd = null;
@@ -520,6 +540,9 @@ public class NetService extends Service {
         worker.post(new Runnable() {
             @Override
             public void run() {
+                // 原来这里完全没有开关守卫：关掉「局域网传输」后改一次昵称
+                // 就会重新注册 NSD、继续对外广播（和"已关闭"的文案直接矛盾）。
+                if (!prefs.lanEnabled()) return;
                 if (nsd != null) {
                     nsd.stop();
                 }
@@ -727,17 +750,22 @@ public class NetService extends Service {
     }
 
     public int getWebPort() {
-        return webShare == null ? WebShareServer.DEFAULT_PORT : webShare.getPort();
+        // 网页服务没在跑时必须返回 0：原来返回 DEFAULT_PORT，工具页就会把
+        // http://ip:45902 当成可用地址显示出来（并教用户去映射网络驱动器），实际没人监听。
+        return (webShare == null || !webShare.isRunning()) ? 0 : webShare.getPort();
     }
 
     /** 局域网传输总开关：关闭后停止发现、TCP、网页与保活锁。 */
     public void setLanEnabled(boolean enable) {
         if (enable) {
-            if (server == null) startServer();
-            if (nsd == null) startDiscovery();
-            if (prefs.webShareEnabled() && webShare == null) startWebShare();
-            acquireKeepAlive();
-            startPortMapping();
+            boolean bound = server != null && !server.isClosed();
+            if (!bound) bound = startServer();
+            if (bound) {
+                if (nsd == null) startDiscovery();
+                if (prefs.webShareEnabled() && webShare == null) startWebShare();
+                acquireKeepAlive();
+                startPortMapping();
+            }
             // LocalSend 兼容层同样属于"局域网传输"，开关打开时也要拉起来
             try {
                 com.jiuyue.lanmesh.core.AppCore c = com.jiuyue.lanmesh.core.AppCore.get(this);
@@ -1055,6 +1083,27 @@ public class NetService extends Service {
         synchronized (pendingTrust) {
             return pendingTrust.get(deviceId);
         }
+    }
+
+    /** 还没被回答的信任请求（回前台/转屏后要补弹，不能只靠那次 Bus 事件）。 */
+    public java.util.List<TrustRequest> pendingTrustRequests() {
+        synchronized (pendingTrust) {
+            return new java.util.ArrayList<TrustRequest>(pendingTrust.values());
+        }
+    }
+
+    /**
+     * 用户把信任弹窗关掉了（点外部/返回键）：没做选择，按超时处理。
+     * 原来这种关闭走的是"拒绝"分支，会往 deny 名单里写一条永久记录（而且没有解除入口）。
+     */
+    public void dismissTrust(String deviceId) {
+        TrustRequest req;
+        synchronized (pendingTrust) {
+            req = pendingTrust.get(deviceId);
+        }
+        if (req == null) return;
+        req.answer = 2;
+        req.latch.countDown();
     }
 
     // ---------------- 文本发送 ----------------

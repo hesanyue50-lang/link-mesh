@@ -67,10 +67,15 @@ public class LsServer {
                             File saved, String error);
     }
 
-    private final Callback callback;
+    private volatile Callback callback;
 
     public LsServer(Context ctx, Callback cb) {
         this.ctx = ctx.getApplicationContext();
+        this.callback = cb;
+    }
+
+    /** 重新挂回调（Activity 重建后必须换，否则收到的文件会通知到已销毁的旧实例）。 */
+    public void setCallback(Callback cb) {
         this.callback = cb;
     }
 

@@ -218,6 +218,8 @@ public class Session implements Runnable {
         try {
             String text = o.optString("text", "");
             if (text.length() == 0) return;
+            // 发送端 UI 有这个上限，接收端原来没有：对端发一个 2MB 文本帧就整段落库
+            if (text.length() > Const.MAX_TEXT_CHARS) text = text.substring(0, Const.MAX_TEXT_CHARS);
             ChatMessage msg = new ChatMessage();
             msg.msgId = o.optString("msgId", msg.msgId);
             msg.peerDeviceId = peer.deviceId;
@@ -258,6 +260,17 @@ public class Session implements Runnable {
             reject(writer, fileId, "分块过大");
             return;
         }
+        // chunkSize 只校验了上界：对端给个 1 字节的 chunkSize + 2GB 大小，
+        // totalChunks 就是 20 亿，下面的 new BitSet(2e9) 直接 OOM（或强转负数抛 NegativeArraySize）。
+        if (chunkSize < 1024) {
+            reject(writer, fileId, "分块过小");
+            return;
+        }
+        long totalChunksL = (fileSize + chunkSize - 1) / chunkSize;
+        if (totalChunksL <= 0 || totalChunksL > (1L << 22)) {
+            reject(writer, fileId, "分块数量非法");
+            return;
+        }
 
         // 关闭"自动接收"后，先问用户是否接收（60 秒超时按拒绝处理）
         int batchIndex = offer.optInt("batchIndex", 0);
@@ -288,7 +301,7 @@ public class Session implements Runnable {
             return;
         }
 
-        int totalChunks = (int) ((fileSize + chunkSize - 1) / chunkSize);
+        int totalChunks = (int) totalChunksL;
         File partFile = new File(dir, ".part-" + fileId);
         File stateFile = new File(dir, ".state-" + fileId);
 
@@ -378,7 +391,10 @@ public class Session implements Runnable {
             long lastUiAt = 0;
             long lastSpeedAt = System.currentTimeMillis();
             long lastSpeedBytes = job.bytes;
-            long deadline = System.currentTimeMillis() + 10 * 60 * 1000L; // 单文件 10 分钟硬超时
+            // 原来是"单文件 10 分钟绝对超时"：慢 Wi-Fi 传 1GB、或者传一半暂停一会儿，
+            // 到点就被判「接收超时」。改成空闲超时：只要还在收数据就一直往后顺延。
+            final long idleLimit = 60 * 1000L;
+            long deadline = System.currentTimeMillis() + idleLimit;
 
             boolean pausedPosted = false;
             while (!job.cancelled) {
@@ -398,6 +414,7 @@ public class Session implements Runnable {
                     msg.status = ChatMessage.ST_RECEIVING;
                     store.update(msg);
                     Bus.post(Bus.MESSAGE_UPDATED, msg);
+                    deadline = System.currentTimeMillis() + idleLimit;
                 }
                 if (System.currentTimeMillis() > deadline) {
                     error = "接收超时";
@@ -442,6 +459,7 @@ public class Session implements Runnable {
                         lastStateAt = now;
                         writeState(stateFile, fileSize, chunkSize, totalChunks, bits);
                     }
+                    deadline = now + idleLimit;
                 } else if (f.type == Protocol.T_FILE_DONE) {
                     String senderSha = f.json().optString("sha256", sha);
                     if (senderSha.length() > 0) sha = senderSha;
@@ -477,6 +495,7 @@ public class Session implements Runnable {
                     break;
                 } else if (f.type == Protocol.T_PING) {
                     writer.writeJson(Protocol.T_PONG, new JSONObject());
+                    deadline = System.currentTimeMillis() + idleLimit;
                 }
             }
             if (job.cancelled) error = "已取消";
