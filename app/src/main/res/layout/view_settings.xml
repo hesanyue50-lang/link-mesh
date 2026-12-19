@@ -377,7 +377,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="电脑发来的文字自动复制到剪贴板"
+                    android:text="网页端发来的文字自动复制到剪贴板"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -751,6 +751,43 @@
             android:orientation="vertical"
             android:background="@drawable/bg_panel"
             android:padding="6dp">
+
+            <!-- 只在用户把设备页的网页版横幅点了「不再显示」之后才出现 -->
+            <LinearLayout
+                android:id="@+id/row_show_banner"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_card_row"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="在设备页显示网页版入口"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="›"
+                    android:textColor="@color/text_faint"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <View
+                android:id="@+id/div_show_banner"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginLeft="14dp"
+                android:layout_marginRight="14dp"
+                android:background="@color/stroke"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/row_clear_web"

@@ -59,6 +59,18 @@ public class Peer {
         return nickname;
     }
 
+    /**
+     * 「连接方式」的人话标签：这台设备是从哪条路来的。
+     * 同名设备会摞成一叠，展开后靠这个标签区分"同一台机器是局域网发现的、手动加的，
+     * 还是 LocalSend 那边的官方客户端"。
+     */
+    public String connLabel() {
+        if (isLocalSend()) return "LocalSend";
+        if (SRC_MANUAL.equals(source)) return "手动添加";
+        if (SRC_MEMORY.equals(source)) return "上次连过";
+        return "局域网";
+    }
+
     public boolean isExpired(long now) {
         return now - lastSeen > com.jiuyue.lanmesh.core.Const.PEER_EXPIRE_MS;
     }

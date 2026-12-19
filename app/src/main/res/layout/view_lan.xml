@@ -150,17 +150,37 @@
         android:textColor="@color/text"
         android:textSize="13sp" />
 
-    <!-- 去工具页：电脑浏览器里也能收发（同一条 Wi-Fi） -->
-    <TextView
-        android:id="@+id/btn_lan_to_tools"
+    <!-- 去工具页：同一 Wi-Fi 下任何能开网页的设备都能收发 -->
+    <LinearLayout
+        android:id="@+id/lan_tools_banner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
         android:layout_marginBottom="6dp"
-        android:gravity="center"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp"
-        android:text="电脑上也想传？去「工具」页用网页版 ›"
-        android:textColor="@color/accent"
-        android:textSize="12sp" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btn_lan_to_tools"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="别的设备也想传？去「工具」页用网页版 ›"
+            android:textColor="@color/accent"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/btn_lan_banner_close"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingLeft="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="不再显示"
+            android:textColor="@color/text_faint"
+            android:textSize="11sp" />
+    </LinearLayout>
 </LinearLayout>

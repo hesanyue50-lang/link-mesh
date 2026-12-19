@@ -61,6 +61,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private boolean pendingScanAnswer = false;
     private static final String STATE_TAB = "current_tab";
     private static final String STATE_SCAN_ANSWER = "scan_answer";
+    private static final String STATE_DAV_PENDING = "dav_pending";
 
     private static final int TAB_LAN = 0;
     private static final int TAB_P2P = 1;
@@ -195,6 +196,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         // 回调里就会把「应答」当成「加入」去解析对方的确认码。
         if (savedInstanceState != null) {
             pendingScanAnswer = savedInstanceState.getBoolean(STATE_SCAN_ANSWER, false);
+            // 被送去「所有文件访问」授权页时 Activity 重建了，也要记得回来继续开 WebDAV
+            davPendingEnable = savedInstanceState.getBoolean(STATE_DAV_PENDING, false);
         }
 
         // 低版本没有 P2P：钳位必须放在 setupPager() 之前，否则 pager 已经按 P2P 下标
@@ -474,10 +477,30 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             Ui.pressable(toTools);
         }
 
+        // 横幅上的「不再显示」：点完就收起，列表吃掉这块空间，「手动添加」自然落到最底
+        android.view.View bannerClose = findViewById(R.id.btn_lan_banner_close);
+        if (bannerClose != null) {
+            bannerClose.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    core.prefs.setHideWebBanner(true);
+                    applyWebBanner();
+                    Ui.toast(MainActivity.this, "已隐藏（可在 设置 → 其它 里恢复）");
+                }
+            });
+            Ui.pressable(bannerClose);
+        }
+        applyWebBanner();
+
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                Peer p = adapter.getItemAt(position);
+                if (adapter.isStack(position)) {
+                    // 同名设备摞着：点一下原地展开，再点一下收起
+                    adapter.toggleStack(position);
+                    return;
+                }
+                Peer p = adapter.getPeerAt(position);
                 if (p == null) return;
                 Intent i = new Intent(MainActivity.this, ChatActivity.class);
                 i.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
@@ -487,11 +510,20 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         listView.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
             @Override
             public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
-                Peer p = adapter.getItemAt(position);
+                // 堆叠行没有单独的「设备信息」可看；吃掉长按，避免松手时被当成点击展开
+                if (adapter.isStack(position)) return true;
+                Peer p = adapter.getPeerAt(position);
                 if (p != null) showPeerInfo(p);
                 return true;
             }
         });
+    }
+
+    /** 设备页底部「去工具页用网页版」的横幅：用户点过「不再显示」就收起。 */
+    private void applyWebBanner() {
+        android.view.View banner = findViewById(R.id.lan_tools_banner);
+        if (banner == null) return;
+        banner.setVisibility(core.prefs.hideWebBanner() ? View.GONE : View.VISIBLE);
     }
 
     // ---------------- P2P 页 ----------------
@@ -766,6 +798,17 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         };
         findViewById(R.id.row_nickname).setOnClickListener(nick);
         Ui.pressable(findViewById(R.id.row_nickname));
+
+        findViewById(R.id.row_show_banner).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                core.prefs.setHideWebBanner(false);
+                applyWebBanner();
+                refreshSettings();
+                Ui.toast(MainActivity.this, "已恢复设备页的网页版入口");
+            }
+        });
+        Ui.pressable(findViewById(R.id.row_show_banner));
 
         findViewById(R.id.row_clear_web).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1567,6 +1610,16 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
         updateBatteryState();
         updateDownloadSettings();
+        // 设备页的网页版横幅被「不再显示」藏起来之后，设置里才出现恢复入口
+        boolean bannerHidden = core.prefs.hideWebBanner();
+        android.view.View restoreBanner = findViewById(R.id.row_show_banner);
+        if (restoreBanner != null) {
+            restoreBanner.setVisibility(bannerHidden ? View.VISIBLE : View.GONE);
+        }
+        android.view.View divBanner = findViewById(R.id.div_show_banner);
+        if (divBanner != null) {
+            divBanner.setVisibility(bannerHidden ? View.VISIBLE : View.GONE);
+        }
         tvAbout.setText("Link Mesh " + versionName() + "\n"
                 + "github.com/hesanyue50-lang/link-mesh");
     }
@@ -1887,6 +1940,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         super.onSaveInstanceState(outState);
         outState.putInt(STATE_TAB, currentTab);
         outState.putBoolean(STATE_SCAN_ANSWER, pendingScanAnswer);
+        outState.putBoolean(STATE_DAV_PENDING, davPendingEnable);
     }
 
     // ---------------- 生命周期 ----------------
@@ -1931,6 +1985,16 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         lsTickHandler.removeCallbacks(lsTick);
         lsTickHandler.postDelayed(lsTick, 1000);
         refreshTools(); // 从系统设置页授权回来，提示文案要跟着变
+        // 被送去「所有文件访问」授权页的 WebDAV 开启流程：回来看授权有没有给
+        if (davPendingEnable) {
+            davPendingEnable = false;
+            if (needsAllFilesPermission()) {
+                Ui.toast(this, "还没授予「所有文件访问」，WebDAV 没有开启");
+            } else {
+                askDavPassword(true);
+            }
+            refreshTools();
+        }
         syncP2pUi();
         requestNotificationPermission();
         replayPendingFileRequests();
@@ -2203,18 +2267,56 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     // ---------------- 交互 ----------------
 
     private void editNickname() {
+        editNickname(core.prefs.nickname());
+    }
+
+    /**
+     * 改名。这个网络里已经有同名设备就不让用——否则两台的列表里都是同一个名字，
+     * 谁是谁都分不清。
+     */
+    private void editNickname(final String initial) {
         Ui.input(this, getString(R.string.nickname_title), getString(R.string.nickname_hint),
-                core.prefs.nickname(), new Ui.OnText() {
+                initial, new Ui.OnText() {
                     @Override
                     public void onText(String text) {
-                        if (text == null || text.trim().length() == 0) return;
-                        core.prefs.setNickname(text.trim());
+                        String name = text == null ? "" : text.trim();
+                        if (name.length() == 0) return;
+                        if (name.length() > 24) name = name.substring(0, 24); // 与 Prefs.setNickname 对齐
+                        boolean unchanged = name.equalsIgnoreCase(core.prefs.nickname().trim());
+                        if (!unchanged && nicknameTaken(name)) {
+                            Ui.toast(MainActivity.this, "名字已被占用，请换一个");
+                            editNickname(name);
+                            return;
+                        }
+                        core.prefs.setNickname(name);
                         NetService s = core.service();
                         if (s != null) s.refreshDiscovery();
                         refresh();
                         refreshSettings();
                     }
                 });
+    }
+
+    /**
+     * 这个网络下（此刻在线、能看见的设备里）有没有叫这个名字的。
+     * 只算在线设备：PeerRegistry 里的历史设备会一直留着（记得住、不清），
+     * 拿它们来占名等于名字被一台早就没带来过的机器永久占死。
+     */
+    private boolean nicknameTaken(String name) {
+        if (name == null) return false;
+        String want = name.trim();
+        if (want.length() == 0) return false;
+        String selfId = core.prefs.deviceId();
+        long now = System.currentTimeMillis();
+        List<Peer> peers = core.peers.list();
+        for (Peer p : peers) {
+            if (p == null) continue;
+            if (selfId != null && selfId.equals(p.deviceId)) continue;
+            if (!p.isOnline(now)) continue;
+            String n = p.nickname;
+            if (n != null && n.trim().equalsIgnoreCase(want)) return true;
+        }
+        return false;
     }
 
     /** 一个按钮承载三种添加入口：输地址 / 扫对方 / 给对方扫。 */
@@ -2965,6 +3067,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private android.widget.Switch swToolsDav;
     private android.widget.Switch swToolsClip;
     private boolean updatingTools;
+    /** 用户点了 WebDAV 开关、被我们送去「所有文件访问」授权页，回来后接着开启。 */
+    private boolean davPendingEnable = false;
 
     private void setupToolsPage() {
         if (pageTools == null) return;
@@ -3037,13 +3141,33 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 @Override
                 public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
                     if (updatingTools) return;
-                    core.prefs.setWebdavEnabled(checked);
-                    refreshTools();
-                    Ui.toast(MainActivity.this, checked
-                            ? "WebDAV 已开启，电脑可映射网络驱动器"
-                            : "WebDAV 已关闭");
+                    if (!checked) {
+                        davPendingEnable = false;
+                        core.prefs.setWebdavEnabled(false);
+                        refreshTools();
+                        Ui.toast(MainActivity.this, "WebDAV 已关闭");
+                        return;
+                    }
+                    if (needsAllFilesPermission()) {
+                        // 没有「所有文件访问」权限，开了也只能看应用自己那一小块：
+                        // 先跳到系统授权页，回来再接着问密码
+                        davPendingEnable = openAllFilesSettings();
+                        refreshTools(); // 开关先回到"关"，等授权回来再走下一步
+                        return;
+                    }
+                    askDavPassword(true);
                 }
             });
+        }
+        android.view.View davPw = pageTools.findViewById(R.id.btn_tools_dav_pw);
+        if (davPw != null) {
+            davPw.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    askDavPassword(false);
+                }
+            });
+            Ui.pressable(davPw);
         }
 
         swToolsClip = (android.widget.Switch) pageTools.findViewById(R.id.sw_tools_clip);
@@ -3130,6 +3254,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 tvDav.setText("http://" + ip + ":" + port + "/");
             }
         }
+        android.widget.TextView davPw = (android.widget.TextView) pageTools.findViewById(R.id.btn_tools_dav_pw);
+        if (davPw != null) {
+            // 这一行密码两处都用：WebDAV（映射驱动器）和网页端的「文件」页。
+            // 所以网页端开着就要显示，不能只在 WebDAV 开启时才露出来——
+            // 否则网页端让人去「工具」页找密码，那儿却没有。
+            davPw.setVisibility((core.prefs.webdavEnabled() || isWebRunning()) ? View.VISIBLE : View.GONE);
+            davPw.setText("密码：" + core.prefs.webdavPassword() + " · 点一下可以改");
+        }
         android.widget.TextView davHint = (android.widget.TextView) pageTools.findViewById(R.id.tv_tools_dav_hint);
         if (davHint != null) {
             // 不开启时说明收起来，页面只留一行开关，清爽
@@ -3138,21 +3270,15 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     || android.os.Environment.isExternalStorageManager();
             if (allFiles) {
                 davHint.setText("在电脑的「此电脑」里点「映射网络驱动器」，填上面的地址，"
-                        + "用户名随便填，密码 " + core.prefs.webdavPassword()
-                        + "。只能看和下载，不能改。");
+                        + "用户名随便填，密码用上面那一行。只能看和下载，不能改。"
+                        + "网页端逛手机文件也要这个密码。");
                 davHint.setOnClickListener(null);
             } else {
                 davHint.setText("当前只能浏览应用自己的目录。点这里授予「所有文件访问」，才能在整个存储里浏览和下载。");
                 davHint.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        try {
-                            Intent i = new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION");
-                            i.setData(android.net.Uri.parse("package:" + getPackageName()));
-                            startActivity(i);
-                        } catch (Throwable t) {
-                            Ui.toast(MainActivity.this, "这台机器没有这个设置页");
-                        }
+                        openAllFilesSettings();
                     }
                 });
             }
@@ -3172,6 +3298,70 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             View empty = pageTools.findViewById(R.id.tv_tools_hist_empty);
             if (empty != null) empty.setVisibility(data.isEmpty() ? View.VISIBLE : View.GONE);
             if (histList != null) histList.setVisibility(data.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    /**
+     * Android 11+ 的「所有文件访问」权限：没有它，WebDAV 只能看到应用自己那一小块目录。
+     * 低版本没有这个权限门，直接算"已有"。
+     */
+    private boolean needsAllFilesPermission() {
+        return Build.VERSION.SDK_INT >= 30
+                && !android.os.Environment.isExternalStorageManager();
+    }
+
+    /** 跳到系统的「所有文件访问」授权页。这台机器没有这个页面就返回 false。 */
+    private boolean openAllFilesSettings() {
+        Ui.toast(this, "请授予「所有文件访问」，回来继续开启 WebDAV");
+        try {
+            Intent i = new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION");
+            i.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+            return true;
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION"));
+                return true;
+            } catch (Throwable t2) {
+                Ui.toast(this, "这台机器没有「所有文件访问」的设置页");
+                return false;
+            }
+        }
+    }
+
+    /**
+     * WebDAV 密码对话框。alsoEnable=true 是"开启流程"：确认后顺手把开关打开；
+     * false 是"改密码"。取消时开关状态由 refreshTools 按 prefs 复位。
+     */
+    private void askDavPassword(final boolean alsoEnable) {
+        android.app.Dialog d = Ui.input(this,
+                alsoEnable ? "给 WebDAV 设个密码" : "改 WebDAV 密码",
+                "电脑或网页端连进来时输这个，随便设，别用太简单的",
+                core.prefs.webdavPassword(),
+                new Ui.OnText() {
+                    @Override
+                    public void onText(String text) {
+                        String pw = text == null ? "" : text.trim();
+                        if (pw.length() == 0) {
+                            Ui.toast(MainActivity.this, alsoEnable
+                                    ? "密码不能为空，WebDAV 没有开启" : "密码不能为空，没改");
+                            refreshTools();
+                            return;
+                        }
+                        core.prefs.setWebdavPassword(pw);
+                        if (alsoEnable) core.prefs.setWebdavEnabled(true);
+                        refreshTools();
+                        Ui.toast(MainActivity.this, alsoEnable ? "WebDAV 已开启" : "WebDAV 密码已改");
+                    }
+                });
+        if (d != null && alsoEnable) {
+            // 用户点了取消（或点外面）→ 开关还在"开"的视觉态，按 prefs 复位
+            d.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(android.content.DialogInterface di) {
+                    if (!core.prefs.webdavEnabled()) refreshTools();
+                }
+            });
         }
     }
 

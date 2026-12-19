@@ -31,6 +31,8 @@ public class Prefs {
     private static final String K_HOME_PAGE = "home_page";
     // 兼容旧键（已废弃，仅保留常量避免编译错误）
     private static final String K_HIDE_P2P = "hide_p2p";
+    /** 设备页底部那条「去工具页用网页版」的横幅：点了「不再显示」就记在这。 */
+    private static final String K_HIDE_WEB_BANNER = "hide_web_banner";
     private static final String K_P2P_LAST = "p2p_last";
     private static final String K_WEB_SHARE = "web_share_enabled";
     private static final String K_WEBDAV_PASS = "webdav_pass";
@@ -273,6 +275,15 @@ public class Prefs {
 
     public void setHideP2p(boolean v) {
         sp.edit().putBoolean(K_HIDE_P2P, v).apply();
+    }
+
+    /** 设备页底部「去工具页用网页版」的横幅是否被用户点过「不再显示」。 */
+    public boolean hideWebBanner() {
+        return sp.getBoolean(K_HIDE_WEB_BANNER, false);
+    }
+
+    public void setHideWebBanner(boolean v) {
+        sp.edit().putBoolean(K_HIDE_WEB_BANNER, v).apply();
     }
 
     public boolean p2pLast() {
