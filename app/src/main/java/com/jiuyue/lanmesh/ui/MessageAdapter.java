@@ -187,9 +187,7 @@ public class MessageAdapter extends BaseAdapter {
 
             if (ChatMessage.ST_DONE.equals(m.status)) {
                 h.fileStatus.setTextColor(ctx.getResources().getColor(R.color.accent));
-                h.fileStatus.setText(ctx.getString(R.string.file_done)
-                        + (m.sha256 != null && m.sha256.length() >= 12
-                        ? "  " + m.sha256.substring(0, 12) : ""));
+                h.fileStatus.setText(out ? "已发送 · 校验通过" : "已收到 · 校验通过");
             } else if (ChatMessage.ST_FAILED.equals(m.status)) {
                 h.fileStatus.setTextColor(ctx.getResources().getColor(R.color.danger));
                 h.fileStatus.setText(ctx.getString(R.string.file_failed)

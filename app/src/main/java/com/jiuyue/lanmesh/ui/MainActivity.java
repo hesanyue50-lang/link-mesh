@@ -70,12 +70,6 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private PeerAdapter adapter;
     private ListView listView;
     private TextView tvEmpty;
-    private TextView tvOwnId;
-    private TextView tvDiag;
-    private TextView tvWebUrl;
-    private TextView btnOpenWeb;
-    private ImageView btnWebToggle;
-    private int webToggleColor;
     private TextView tvCount;
 
     private PanelPager pager;
@@ -105,7 +99,6 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private View p2pSendBar;
     private TextView tvP2pState;
     private TextView tvP2pRetry;
-    private TextView tvP2pApi;
     private boolean probing = false;
     private boolean p2pProbed = false;
 
@@ -138,9 +131,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private com.jiuyue.lanmesh.ui.AnimSwitch swLanMain;
     private TextView tvLanState;
     private boolean updatingLanMain = false;
-    private Boolean lastWebOn = null;
     private View pageRow;
     private TextView tvBatteryState;
+    private com.jiuyue.lanmesh.ui.AnimSwitch swToolsWeb;
 
     private int currentTab = TAB_LAN;
     private final Queue<NetService.TrustRequest> trustQueue = new LinkedList<NetService.TrustRequest>();
@@ -171,7 +164,6 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         bindViews();
         Ui.applyEdgeToEdge(this, findViewById(R.id.main_root));
         setupFloatingNav();
-        Ui.letterSpacing((TextView) findViewById(R.id.tv_own_id), 0.02f);
 
         // 冷启动一律回局域网；只有同一进程内的 recreate（主题切换）才沿用原页。
         // lastTabMemory 是静态字段，进程重启后自然为 -1。
@@ -341,22 +333,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     }
 
     private void bindViews() {
-        tvOwnId = (TextView) findViewById(R.id.tv_own_id);
         tvEmpty = (TextView) findViewById(R.id.tv_empty);
-        tvDiag = (TextView) findViewById(R.id.tv_diag);
-        tvWebUrl = (TextView) findViewById(R.id.tv_web_url);
-        btnOpenWeb = (TextView) findViewById(R.id.btn_open_web);
-        android.view.View btnClip = findViewById(R.id.btn_clip);
-        if (btnClip != null) {
-            btnClip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    sendClipboardToWeb();
-                }
-            });
-        }
-        btnWebToggle = (ImageView) findViewById(R.id.btn_web_toggle);
-        webToggleColor = getResources().getColor(R.color.accent);
         tvCount = (TextView) findViewById(R.id.tv_count);
         listView = (ListView) findViewById(R.id.list_peers);
 
@@ -388,7 +365,6 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         p2pSendBar = findViewById(R.id.p2p_send_bar);
         tvP2pState = (TextView) findViewById(R.id.tv_p2p_state);
         tvP2pRetry = (TextView) findViewById(R.id.btn_p2p_retry);
-        tvP2pApi = (TextView) findViewById(R.id.tv_api);
 
         themeSeg = findViewById(R.id.seg_container);
         themeSlider = findViewById(R.id.theme_slider);
@@ -419,13 +395,6 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         listView.setAdapter(adapter);
         listView.setEmptyView(tvEmpty);
 
-        findViewById(R.id.btn_nickname).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                editNickname();
-            }
-        });
-        Ui.pressable(findViewById(R.id.btn_nickname));
         findViewById(R.id.row_lan_main).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -480,41 +449,16 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         });
         Ui.pressable(btnRefresh);
 
-        btnWebToggle.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!core.prefs.lanEnabled()) {
-                    Ui.toast(MainActivity.this, "请先开启局域网传输");
-                    return;
+        android.view.View toTools = findViewById(R.id.btn_lan_to_tools);
+        if (toTools != null) {
+            toTools.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showTab(TAB_TOOLS);
                 }
-                boolean enable = !isWebRunning();
-                core.prefs.setWebShareEnabled(enable);
-                NetService s = core.service();
-                if (s != null) s.setWebShareEnabled(enable);
-                updateWebToggle(enable, true);
-                refresh();
-                Ui.toast(MainActivity.this, enable ? "网页端已开启" : "网页端已关闭，中转文件已清理");
-            }
-        });
-        btnOpenWeb.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openWebPage();
-            }
-        });
-        tvWebUrl.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openWebPage();
-            }
-        });
-        tvWebUrl.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                copy(tvWebUrl.getText().toString());
-                return true;
-            }
-        });
+            });
+            Ui.pressable(toTools);
+        }
 
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
@@ -534,23 +478,11 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 return true;
             }
         });
-        tvDiag.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                copyDiagnostics();
-                return true;
-            }
-        });
     }
 
     // ---------------- P2P 页 ----------------
 
     private void setupP2pPage() {
-        tvP2pApi.setText("API " + Build.VERSION.SDK_INT
-                + " · MIN_P2P_API " + Const.MIN_P2P_API
-                + "\n系统 " + Util.systemVersion()
-                + "\nIPv6: " + (Util.hasGlobalIpv6() ? "可用（可绕过 NAT 直连）" : "不可用")
-                + "\nSTUN 可配置 · 不使用 TURN");
         tvP2pRetry.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -594,15 +526,15 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     return;
                 }
                 boolean isAnswer = P2pManager.ST_ANSWER_READY.equals(mgr.state());
-                showSignalDialog(isAnswer ? "应答码" : "邀请码",
-                        isAnswer ? "把这段应答码回给对方" : "把这段邀请码发给对方", mgr.localCode());
+                showSignalDialog(isAnswer ? "确认码" : "连接码",
+                        isAnswer ? "把这个码回给对方，等它连上" : "让对方扫上面的二维码，或把这个码发给对方", mgr.localCode());
             }
         });
         findViewById(R.id.btn_p2p_file).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!P2pManager.get(MainActivity.this).isConnected()) {
-                    Ui.toast(MainActivity.this, "P2P 尚未连接");
+                    Ui.toast(MainActivity.this, "还没连上，先点「我来发起」或「我来加入」");
                     return;
                 }
                 Ui.sheet(MainActivity.this, new String[]{
@@ -751,11 +683,13 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private void updateP2pHint() {
         if (Build.VERSION.SDK_INT < Const.MIN_P2P_API) {
+            tvP2pState.setVisibility(View.VISIBLE);
             tvP2pState.setText(getString(R.string.p2p_low_version_title) + "\n\n"
                     + getString(R.string.p2p_low_version_msg, Util.systemVersion()));
             tvP2pRetry.setVisibility(View.GONE);
         } else {
-            tvP2pState.setText(getString(R.string.p2p_checking));
+            // 能力探测通过之前不占位置；只有探测失败才显示提示
+            tvP2pState.setVisibility(View.GONE);
             tvP2pRetry.setVisibility(View.GONE);
         }
     }
@@ -769,19 +703,20 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             return;
         }
         probing = true;
-        tvP2pState.setText(getString(R.string.p2p_checking));
+        tvP2pState.setVisibility(View.GONE);
         tvP2pRetry.setVisibility(View.GONE);
         P2pGate.probeAsync(MainActivity.this, new P2pGate.ProbeCallback() {
             @Override
             public void onResult(String failureReason) {
                 probing = false;
                 if (failureReason == null) {
-                    tvP2pState.setText(getString(R.string.p2p_ok) + "\n\n" + "DataChannel 已就绪，可发起或加入连接");
+                    tvP2pState.setVisibility(View.GONE);
                 } else {
+                    tvP2pState.setVisibility(View.VISIBLE);
                     tvP2pState.setText(getString(R.string.p2p_unsupported) + "\n\n"
                             + failureReason);
+                    tvP2pRetry.setVisibility(View.VISIBLE);
                 }
-                tvP2pRetry.setVisibility(View.VISIBLE);
             }
         });
     }
@@ -1454,20 +1389,23 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 editEncPass();
                 return;
             }
-            new androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("开启传输加密")
-                    .setMessage("两台设备必须填写相同口令，否则连不上。"
-                            + "对方使用旧版本时会拒绝连接，不会退回明文。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("开启", new android.content.DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(android.content.DialogInterface d, int which) {
-                            core.prefs.setEncEnabled(true);
-                            updateDownloadSettings();
-                            Ui.toast(MainActivity.this, "传输加密已开启");
-                        }
-                    })
-                    .show();
+            androidx.appcompat.app.AlertDialog dlgEnc =
+                    new androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("开启传输加密")
+                            .setMessage("两台设备必须填同一个口令，否则连不上。"
+                                    + "对方版本太旧会直接连不上，不会退回不加密。")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("开启", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface d, int which) {
+                                    core.prefs.setEncEnabled(true);
+                                    updateDownloadSettings();
+                                    Ui.toast(MainActivity.this, "传输加密已开启");
+                                }
+                            })
+                            .create();
+            dlgEnc.show();
+            Ui.frameAlert(dlgEnc);
             return;
         }
         core.prefs.setEncEnabled(false);
@@ -1551,8 +1489,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
         if (tvDownloadHint != null) {
             tvDownloadHint.setText(com.jiuyue.lanmesh.core.StorageUtil.publicDirAvailable(this)
-                    ? "选择系统文件夹后，接收的文件会复制到该目录（公共文件夹），文件管理器可直接访问。"
-                    : "Android 10 及以上无法直接写公共下载目录，请用「保存目录」选择一个系统文件夹，接收的文件会复制到那里。");
+                    ? "接收的文件会复制到上面选的文件夹，文件管理器里能直接看到。"
+                    : "系统限制：这里只能存进 App 自己的文件夹。点上面可以选一个系统文件夹。");
         }
     }
 
@@ -1772,8 +1710,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         NetService s = core.service();
         int port = s == null ? 0 : s.getPort();
         tvLanState.setText(on
-                ? ("已开启 · " + (cachedIp == null ? "无 Wi-Fi" : cachedIp) + ":" + port)
-                : "已关闭 · 不参与发现与传输");
+                ? "已开启 · 同一 Wi-Fi 下的设备能看到你"
+                : "已关闭 · 别人看不到你，你也收不到别人发来的");
     }
 
     private float pageProgress() {
@@ -1913,8 +1851,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         ensureService();
         refresh();
         refreshSettings();
-        updateWebToggle(isWebRunning(), false);
-        lastWebOn = isWebRunning();
+        refreshTools();
         // IP 只在 onCreate 取一次的话，先开后连 Wi-Fi / 换网段后地址永远是旧的
         new Thread(new Runnable() {
             @Override
@@ -2124,60 +2061,24 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
     }
 
-    /**
-     * 网页端开关：
-     *  - 图标用 Lucide 的 play/pause（矢量，辨识度高）
-     *  - 动画只做「颜色渐变 + 图标旋转淡入」，不做放大缩小
-     *    （放大容易顶到卡片边缘，看起来廉价）
-     */
-    private void updateWebToggle(boolean enabled, boolean animate) {
-        if (btnWebToggle == null) return;
-        final int target = getResources().getColor(enabled ? R.color.accent : R.color.panel_hi);
-        btnWebToggle.setImageResource(enabled ? R.drawable.ic_pause : R.drawable.ic_play);
-        btnWebToggle.setColorFilter(getResources().getColor(enabled ? R.color.on_accent : R.color.text));
-        if (!animate) {
-            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-            g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-            g.setColor(target);
-            btnWebToggle.setBackground(g);
-            btnWebToggle.setRotation(0f);
-            btnWebToggle.setAlpha(1f);
-            webToggleColor = target;
-            return;
-        }
-        final android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        g.setColor(webToggleColor);
-        btnWebToggle.setBackground(g);
-        android.animation.ValueAnimator va = android.animation.ValueAnimator.ofObject(
-                new android.animation.ArgbEvaluator(), webToggleColor, target);
-        va.setDuration(300);
-        va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(android.animation.ValueAnimator a) {
-                g.setColor((Integer) a.getAnimatedValue());
-            }
-        });
-        va.start();
-        webToggleColor = target;
-
-        // 只做淡入 + 背景色渐变：之前给图标加了 rotation(180)，
-        // 动画结束后角度不会复位，播放三角形的尖端就被转到了左边。
-        btnWebToggle.animate().cancel();
-        // 转满 360°（结束角度与 0 等价，不会像 180° 那样把三角形转反）
-        btnWebToggle.setRotation(0f);
-        android.animation.ObjectAnimator spin =
-                android.animation.ObjectAnimator.ofFloat(btnWebToggle, "rotation", 0f, 360f);
-        spin.setDuration(380);
-        spin.setInterpolator(new android.view.animation.DecelerateInterpolator());
-        spin.start();
-        btnWebToggle.setAlpha(0.2f);
-        btnWebToggle.animate().alpha(1f).setDuration(260).start();
-    }
-
     private boolean isWebRunning() {
         NetService s = core.service();
         return s != null && s.isWebShareRunning();
+    }
+
+    /** 网页端开关（工具页那个 switch）：和原来首页的开关同一套语义。 */
+    private void setWebShare(boolean enable) {
+        if (!core.prefs.lanEnabled()) {
+            Ui.toast(MainActivity.this, "请先开启局域网传输");
+            refreshTools();
+            return;
+        }
+        core.prefs.setWebShareEnabled(enable);
+        NetService s = core.service();
+        if (s != null) s.setWebShareEnabled(enable);
+        refreshTools();
+        refresh();
+        Ui.toast(MainActivity.this, enable ? "网页端已开启" : "网页端已关闭，中转文件已清理");
     }
 
     private void openWebPage() {
@@ -2210,31 +2111,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         long nowMs = System.currentTimeMillis();
         int online = 0;
         for (Peer p : peers) if (p.isOnline(nowMs)) online++;
-        tvOwnId.setText(core.prefs.shortId() + "  " + core.prefs.nickname());
         tvCount.setText(getString(R.string.nearby_count, online));
-        NetService s = core.service();
-        int port = s == null ? 0 : s.getPort();
-        String mode = s == null ? "服务未启动" : "发现中";
-        tvDiag.setText((cachedIp == null ? "无 Wi-Fi 地址" : cachedIp + ":" + port)
-                + "  ·  " + online + " 台（" + peers.size() + " 已记录）  ·  " + mode
-                + "  ·  长按复制诊断");
-        boolean webOn = isWebRunning();
-        if (lastWebOn == null || lastWebOn.booleanValue() != webOn) {
-            updateWebToggle(webOn, lastWebOn != null);
-            lastWebOn = webOn;
-        }
         updateLanState();
-        if (tvWebUrl != null) {
-            String url = webUrl();
-            if (!webOn) {
-                tvWebUrl.setText("网页端已关闭");
-            } else {
-                tvWebUrl.setText(url == null ? "需要连接 Wi-Fi" : url);
-            }
-            boolean canOpen = url != null && webOn;
-            btnOpenWeb.setEnabled(canOpen);
-            btnOpenWeb.setAlpha(canOpen ? 1f : 0.4f);
-        }
     }
 
     // ---------------- 交互 ----------------
@@ -2256,22 +2134,25 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     /** 一个按钮承载三种添加入口：输地址 / 扫对方 / 给对方扫。 */
     private void manualMenu() {
-        String[] items = new String[]{"输入 IP 地址", "扫描对方二维码", "显示我的二维码"};
-        new androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("添加设备")
-                .setItems(items, new android.content.DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(android.content.DialogInterface d, int which) {
-                        if (which == 0) {
-                            manualAdd();
-                        } else if (which == 1) {
-                            launchLanScanner();
-                        } else {
-                            showMyQrCode();
-                        }
-                    }
-                })
-                .show();
+        String[] items = new String[]{"扫对方屏幕上的二维码", "让对方扫我的二维码", "手动输入地址"};
+        androidx.appcompat.app.AlertDialog dlg =
+                new androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle("没看到对方？试试这几种办法")
+                        .setItems(items, new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int which) {
+                                if (which == 0) {
+                                    launchLanScanner();
+                                } else if (which == 1) {
+                                    showMyQrCode();
+                                } else {
+                                    manualAdd();
+                                }
+                            }
+                        })
+                        .create();
+        dlg.show();
+        Ui.frameAlert(dlg);
     }
 
     private void launchLanScanner() {
@@ -2406,7 +2287,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     }
 
     private void showPeerInfo(final Peer p) {
-        String msg = p.displayName() + "\n短 ID：" + p.shortId()
+        String msg = p.displayName() + "\n设备编号：" + p.shortId()
                 + "\n地址：" + p.address()
                 + "\n来源：" + p.source
                 + "\n状态：" + (p.isOnline(System.currentTimeMillis()) ? "在线" : "离线")
@@ -2430,7 +2311,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private void copyDiagnostics() {
         NetService s = core.service();
         String info = "LanMesh 诊断\n"
-                + "本机短ID: " + core.prefs.shortId() + "\n"
+                + "本机设备编号: " + core.prefs.shortId() + "\n"
                 + "昵称: " + core.prefs.nickname() + "\n"
                 + "系统: " + Util.systemVersion() + "\n"
                 + "IP: " + Util.safe(cachedIp) + "\n"
@@ -2501,7 +2382,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     }
 
     private void showScanChoice(final boolean isAnswer) {
-        Ui.sheet(this, new String[]{"扫描二维码", "粘贴文本"}, new Ui.OnClick[]{
+        Ui.sheet(this, new String[]{"扫对方的二维码", "粘贴连接码"}, new Ui.OnClick[]{
                 new Ui.OnClick() {
                     @Override
                     public void onClick() {
@@ -2519,8 +2400,8 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private void promptSignalText(final boolean isAnswer) {
         Ui.input(this,
-                isAnswer ? "粘贴应答码" : "加入连接",
-                isAnswer ? "粘贴对方发来的应答码" : "粘贴对方发来的邀请码", "",
+                isAnswer ? "粘贴对方的确认码" : "粘贴对方的连接码",
+                isAnswer ? "粘贴对方发来的确认码" : "粘贴对方发来的连接码", "",
                 new Ui.OnText() {
                     @Override
                     public void onText(String text) {
@@ -2673,12 +2554,12 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     }
 
     private static String p2pStateTitle(String st) {
-        if (P2pManager.ST_OFFER_READY.equals(st)) return "邀请码已生成";
-        if (P2pManager.ST_ANSWER_READY.equals(st)) return "应答码已生成";
+        if (P2pManager.ST_OFFER_READY.equals(st)) return "已生成连接二维码";
+        if (P2pManager.ST_ANSWER_READY.equals(st)) return "已生成确认码";
         if (P2pManager.ST_CONNECTING.equals(st)) return "正在建立连接…";
-        if (P2pManager.ST_CONNECTED.equals(st)) return "P2P 已连接";
-        if (P2pManager.ST_FAILED.equals(st)) return "P2P 连接失败";
-        return "P2P 未连接";
+        if (P2pManager.ST_CONNECTED.equals(st)) return "已连接，可以发消息和文件了";
+        if (P2pManager.ST_FAILED.equals(st)) return "连接失败";
+        return "还没连接";
     }
 
     /** 把 P2pManager 的状态/日志/按钮可见性一次性同步到 UI。 */
@@ -2688,8 +2569,22 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         String st = mgr.state();
         StringBuilder sb = new StringBuilder();
         for (String l : mgr.logs()) sb.append(l).append('\n');
-        tvP2pLog.setText(sb.length() == 0 ? "尚未连接" : sb.toString().trim());
-        tvP2pState.setText(p2pStateTitle(st) + (mgr.detail().length() > 0 ? "\n\n" + mgr.detail() : ""));
+        tvP2pLog.setText(sb.length() == 0 ? "还没有连接" : sb.toString().trim());
+
+        boolean idle = P2pManager.ST_IDLE.equals(st);
+        if (idle) {
+            tvP2pState.setVisibility(View.GONE);
+        } else {
+            tvP2pState.setVisibility(View.VISIBLE);
+            tvP2pState.setText(p2pStateTitle(st)
+                    + (mgr.detail().length() > 0 ? "\n" + mgr.detail() : ""));
+        }
+        btnP2pClose.setVisibility(idle ? View.GONE : View.VISIBLE);
+        // 连接日志只在失败时露出来：平时它是满屏看不懂的英文，会把人吓走
+        android.view.View logSec = findViewById(R.id.p2p_log_section);
+        if (logSec != null) {
+            logSec.setVisibility(P2pManager.ST_FAILED.equals(st) ? View.VISIBLE : View.GONE);
+        }
 
         boolean offerReady = P2pManager.ST_OFFER_READY.equals(st);
         boolean answerReady = P2pManager.ST_ANSWER_READY.equals(st);
@@ -2711,32 +2606,32 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (P2pManager.ST_OFFER_READY.equals(st)) {
             btnP2pAnswer.setVisibility(View.VISIBLE);
             if (onP2pPage) {
-                showSignalDialog("邀请码", "把这段邀请码发给对方；收到对方的应答码后，点「粘贴对方的应答码」。",
+                showSignalDialog("连接码", "让对方扫上面的二维码，或把这个码发给对方；对方回给你一个确认码，点「粘贴对方的确认码」填进来。",
                         mgr.localCode());
             } else {
-                Ui.toast(this, "邀请码已生成，去 P2P 页查看");
+                Ui.toast(this, "连接码已生成，去「远程」页查看");
             }
         } else if (P2pManager.ST_ANSWER_READY.equals(st)) {
             btnP2pAnswer.setVisibility(View.GONE);
             if (onP2pPage) {
-                showSignalDialog("应答码", "把这段应答码回给对方，等待连接建立。", mgr.localCode());
+                showSignalDialog("确认码", "把这个码回给对方，等它连上。", mgr.localCode());
             } else {
-                Ui.toast(this, "应答码已生成，去 P2P 页查看");
+                Ui.toast(this, "确认码已生成，去「远程」页查看");
             }
         } else if (P2pManager.ST_CONNECTED.equals(st)) {
             btnP2pAnswer.setVisibility(View.GONE);
-            Ui.toast(this, "P2P 已连接");
+            Ui.toast(this, "连上了，可以发消息和文件了");
             tvP2pLog.append("\n已连接，可以发送文本");
         } else if (P2pManager.ST_FAILED.equals(st)) {
             btnP2pAnswer.setVisibility(View.GONE);
             if (!onP2pPage) {
-                Ui.toast(this, "P2P 连接失败：" + mgr.detail());
+                Ui.toast(this, "没连上：" + mgr.detail());
                 syncP2pUi();
                 return;
             }
-            Ui.confirm(this, "P2P 连接失败",
-                    mgr.detail() + "\n\n可以改用局域网直连，或让对端用浏览器打开本机网页端。",
-                    "打开局域网", new Ui.OnClick() {
+            Ui.confirm(this, "没连上",
+                    mgr.detail() + "\n\n可以改用同一个 Wi-Fi 下的「附近设备」，或者让对方用浏览器打开你的网页版。",
+                    "去附近设备", new Ui.OnClick() {
                         @Override
                         public void onClick() {
                             showTab(TAB_LAN);
@@ -2873,7 +2768,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             @Override
             public void onDismiss(android.content.DialogInterface dialog) {
                 fileShowing = false;
-                tvDiag.post(new Runnable() {
+                pageRow.post(new Runnable() {
                     @Override
                     public void run() {
                         showNextFileRequest();
@@ -2926,7 +2821,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (s != null) s.answerTrust(req.deviceId, allow);
         trustShowing = false;
         refresh();
-        tvDiag.post(new Runnable() {
+        pageRow.post(new Runnable() {
             @Override
             public void run() {
                 showNextTrust();
@@ -2956,8 +2851,22 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private void setupToolsPage() {
         if (pageTools == null) return;
 
-        android.widget.Button btnQr = (android.widget.Button) pageTools.findViewById(R.id.btn_tools_web_qr);
-        android.widget.Button btnOpen = (android.widget.Button) pageTools.findViewById(R.id.btn_tools_web_open);
+        android.view.View btnQr = pageTools.findViewById(R.id.btn_tools_web_qr);
+        android.view.View btnOpen = pageTools.findViewById(R.id.btn_tools_web_open);
+        android.view.View btnCopy = pageTools.findViewById(R.id.btn_tools_web_copy);
+        if (btnCopy != null) {
+            btnCopy.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String url = webUrl();
+                    if (url == null) {
+                        Ui.toast(MainActivity.this, "网页端没在运行，先打开右边的开关");
+                        return;
+                    }
+                    copy(url);
+                }
+            });
+        }
         if (btnQr != null) {
             btnQr.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -2980,6 +2889,26 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     } catch (Throwable t) {
                         Ui.toast(MainActivity.this, "没有可用的浏览器");
                     }
+                }
+            });
+        }
+
+        swToolsWeb = (com.jiuyue.lanmesh.ui.AnimSwitch) pageTools.findViewById(R.id.sw_tools_web);
+        if (swToolsWeb != null) {
+            swToolsWeb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                    if (updatingTools) return;
+                    setWebShare(checked);
+                }
+            });
+        }
+        android.view.View btnToolsClip = pageTools.findViewById(R.id.btn_tools_clip);
+        if (btnToolsClip != null) {
+            btnToolsClip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    sendClipboardToWeb();
                 }
             });
         }
@@ -3067,7 +2996,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         android.widget.TextView tvUrl = (android.widget.TextView) pageTools.findViewById(R.id.tv_tools_web_url);
         if (tvUrl != null) {
             String url = webUrl();
-            tvUrl.setText(url == null ? "网页端未开启（在局域网页打开开关）" : url);
+            tvUrl.setText(url == null ? "网页端已关闭 · 打开右边的开关" : url);
         }
         android.widget.TextView tvDav = (android.widget.TextView) pageTools.findViewById(R.id.tv_tools_dav_url);
         if (tvDav != null) {
@@ -3077,7 +3006,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             if (ip == null || port <= 0) {
                 tvDav.setText("服务未启动");
             } else if (!core.prefs.webdavEnabled()) {
-                tvDav.setText("已关闭 · 打开后可用电脑映射网络驱动器");
+                tvDav.setText("已关闭 · 打开开关后这里会显示地址");
             } else {
                 // WebDAV 与网页共用根路径，靠请求方法区分（PROPFIND 走 DAV、GET 走网页）
                 tvDav.setText("http://" + ip + ":" + port + "/");
@@ -3085,12 +3014,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
         android.widget.TextView davHint = (android.widget.TextView) pageTools.findViewById(R.id.tv_tools_dav_hint);
         if (davHint != null) {
+            // 不开启时说明收起来，页面只留一行开关，清爽
+            davHint.setVisibility(core.prefs.webdavEnabled() ? View.VISIBLE : View.GONE);
             boolean allFiles = Build.VERSION.SDK_INT < 30
                     || android.os.Environment.isExternalStorageManager();
             if (allFiles) {
-                davHint.setText("在电脑资源管理器里「映射网络驱动器」，填上面的地址，"
-                        + "用户名随意，密码 " + core.prefs.webdavPassword()
-                        + "。只能浏览和下载，不能写入。");
+                davHint.setText("在电脑的「此电脑」里点「映射网络驱动器」，填上面的地址，"
+                        + "用户名随便填，密码 " + core.prefs.webdavPassword()
+                        + "。只能看和下载，不能改。");
                 davHint.setOnClickListener(null);
             } else {
                 davHint.setText("当前只能浏览应用自己的目录。点这里授予「所有文件访问」，才能在整个存储里浏览和下载。");
@@ -3108,7 +3039,12 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 });
             }
         }
+        android.view.View clipHint = pageTools.findViewById(R.id.tv_tools_clip_hint);
+        if (clipHint != null) {
+            clipHint.setVisibility(core.prefs.clipSyncEnabled() ? View.VISIBLE : View.GONE);
+        }
         updatingTools = true;
+        if (swToolsWeb != null) swToolsWeb.setChecked(isWebRunning());
         if (swToolsDav != null) swToolsDav.setChecked(core.prefs.webdavEnabled());
         if (swToolsClip != null) swToolsClip.setChecked(core.prefs.clipSyncEnabled());
         updatingTools = false;

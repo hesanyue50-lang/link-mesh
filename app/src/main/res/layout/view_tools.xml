@@ -21,7 +21,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="同一网段内的网页收发、WebDAV 挂载与剪贴板同步"
+        android:text="同一 Wi-Fi 下的电脑，用浏览器或资源管理器就能连上"
         style="@style/TextCaption" />
 
     <!-- 卡片 1：局域网网页 -->
@@ -33,11 +33,24 @@
         android:orientation="vertical"
         android:padding="14dp">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="局域网网页"
-            style="@style/TextTitle2" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="在电脑浏览器打开"
+                style="@style/TextTitle2" />
+
+            <com.jiuyue.lanmesh.ui.AnimSwitch
+                android:id="@+id/sw_tools_web"
+                android:layout_width="48dp"
+                android:layout_height="30dp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tv_tools_web_url"
@@ -51,6 +64,14 @@
             android:textSize="11sp"
             android:typeface="monospace" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="在电脑浏览器里输入这个地址，就能和手机互传"
+            android:textColor="@color/text_faint"
+            android:textSize="11sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -58,25 +79,56 @@
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/btn_tools_web_qr"
+                android:id="@+id/btn_tools_web_copy"
                 style="@style/GhostButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:gravity="center"
-                android:text="显示二维码"
+                android:text="复制地址"
                 android:textSize="13sp" />
 
             <Button
-                android:id="@+id/btn_tools_web_open"
+                android:id="@+id/btn_tools_web_qr"
                 style="@style/PrimaryButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginLeft="8dp"
                 android:layout_weight="1"
                 android:gravity="center"
-                android:text="打开网页"
+                android:text="显示二维码"
                 android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btn_tools_web_open"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:paddingTop="10dp"
+                android:paddingBottom="4dp"
+                android:text="在手机浏览器打开 ›"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btn_tools_clip"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:paddingTop="10dp"
+                android:paddingBottom="4dp"
+                android:text="把剪贴板发到网页 ›"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -109,7 +161,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginLeft="10dp"
                 android:layout_weight="1"
-                android:text="WebDAV"
+                android:text="在电脑上浏览手机文件"
                 style="@style/TextTitle2" />
         </LinearLayout>
 
@@ -130,7 +182,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="开启 WebDAV"
+            android:text="开启（WebDAV）"
             android:textColor="@color/text"
             android:textSize="13sp" />
 
@@ -140,8 +192,9 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:lineSpacingExtra="3dp"
-            android:text="在电脑资源管理器里「映射网络驱动器」，填入上面的地址即可像本地磁盘一样读写。"
+            android:text="在电脑的「此电脑」里点「映射网络驱动器」，填上面这个地址，就能像 U 盘一样看手机里的文件。"
             android:textColor="@color/text_faint"
+            android:visibility="gone"
             android:textSize="11sp" />
     </LinearLayout>
 
@@ -174,7 +227,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginLeft="10dp"
                 android:layout_weight="1"
-                android:text="剪贴板同步"
+                android:text="共享剪贴板"
                 style="@style/TextTitle2" />
         </LinearLayout>
 
@@ -183,7 +236,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="自动同步剪贴板"
+            android:text="开启自动同步"
             android:textColor="@color/text"
             android:textSize="13sp" />
 
@@ -193,8 +246,9 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:lineSpacingExtra="3dp"
-            android:text="同网段信任设备间复制即推送；内容会经过网络，敏感信息慎用，默认关闭。"
+            android:text="同一 Wi-Fi 下，复制的内容会自动推到对方；内容会经过网络，敏感信息慎用。"
             android:textColor="@color/text_faint"
+            android:visibility="gone"
             android:textSize="11sp" />
     </LinearLayout>
 

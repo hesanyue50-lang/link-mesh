@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 首页：只做一件事 —— 找到附近的设备、点进去传文件。
+     身份、网页地址、诊断这些「设置类」的东西都搬去了设置/工具页，
+     这里不再堆控制项。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -20,7 +23,7 @@
         android:text="@string/lan_sub"
         style="@style/TextCaption" />
 
-    <!-- 局域网总开关：放在最显眼的位置 -->
+    <!-- 局域网总开关 -->
     <LinearLayout
         android:id="@+id/row_lan_main"
         android:layout_width="match_parent"
@@ -40,7 +43,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="局域网传输"
+                android:text="允许附近设备找到我"
                 android:textColor="@color/text"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -63,157 +66,19 @@
             android:focusable="false" />
     </LinearLayout>
 
-    <!-- 本机身份卡：短 ID / 昵称 / 地址，一眼看清"我是谁" -->
+    <!-- 附近设备 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
-        android:orientation="vertical"
-        android:background="@drawable/bg_panel"
-        android:padding="18dp">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/identity"
-                    style="@style/TextLabel" />
-
-                <TextView
-                    android:id="@+id/tv_own_id"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="7dp"
-                    android:textColor="@color/text"
-                    android:textSize="13sp"
-                    android:typeface="monospace"
-                    android:text="--------" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/btn_nickname"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_btn_ghost"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp"
-                android:text="@string/edit"
-                android:textColor="@color/text_dim"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="14dp"
-            android:background="@color/stroke" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="网页端"
-                    style="@style/TextLabel" />
-
-                <TextView
-                    android:id="@+id/tv_web_url"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:singleLine="true"
-                    android:ellipsize="end"
-                    android:textColor="@color/accent"
-                    android:textSize="11sp"
-                    android:typeface="monospace"
-                    android:text="http://—" />
-            </LinearLayout>
-
-            
-
-
-            <ImageView
-                android:id="@+id/btn_clip"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:layout_marginStart="6dp"
-                android:background="?android:attr/selectableItemBackground"
-                android:contentDescription="发送剪贴板到网页端"
-                android:padding="10dp"
-                android:src="@drawable/ic_clip" />
-
-            <TextView
-                android:id="@+id/btn_open_web"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:background="@drawable/bg_btn_ghost"
-                android:paddingLeft="16dp"
-                android:paddingRight="16dp"
-                android:paddingTop="9dp"
-                android:paddingBottom="9dp"
-                android:text="打开"
-                android:textColor="@color/text"
-                android:textSize="12sp" />
-
-            <ImageView
-                android:id="@+id/btn_web_toggle"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="10dp"
-                android:background="@drawable/bg_toggle_on"
-                android:padding="13dp"
-                android:contentDescription="网页端开关" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/tv_diag"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textColor="@color/text_faint"
-            android:textSize="10sp"
-            android:typeface="monospace"
-            android:maxLines="2"
-            android:text="port -" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical">
+        android:layout_marginTop="22dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="@string/devices_title"
+            android:text="点一下设备就能开始传"
             style="@style/TextLabel" />
 
         <TextView
@@ -226,7 +91,7 @@
             android:gravity="center"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
-            android:text="刷新"
+            android:text="重新搜索"
             android:textColor="@color/text"
             android:textSize="11sp" />
 
@@ -263,14 +128,15 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:gravity="center"
-            android:lineSpacingExtra="6dp"
-            android:paddingLeft="24dp"
-            android:paddingRight="24dp"
+            android:lineSpacingExtra="8dp"
+            android:paddingLeft="16dp"
+            android:paddingRight="16dp"
             android:text="@string/empty_devices"
             android:textColor="@color/text_faint"
             android:textSize="13sp" />
     </FrameLayout>
 
+    <!-- 用别的办法连：手动输地址 / 扫码 / 让对方扫我 -->
     <TextView
         android:id="@+id/btn_manual"
         android:layout_width="match_parent"
@@ -280,7 +146,21 @@
         android:gravity="center"
         android:paddingTop="13dp"
         android:paddingBottom="13dp"
-        android:text="@string/manual_add"
+        android:text="找不到对方？手动添加"
         android:textColor="@color/text"
         android:textSize="13sp" />
+
+    <!-- 去工具页：电脑浏览器里也能收发（同一条 Wi-Fi） -->
+    <TextView
+        android:id="@+id/btn_lan_to_tools"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="6dp"
+        android:gravity="center"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:text="电脑上也想传？去「工具」页用网页版 ›"
+        android:textColor="@color/accent"
+        android:textSize="12sp" />
 </LinearLayout>

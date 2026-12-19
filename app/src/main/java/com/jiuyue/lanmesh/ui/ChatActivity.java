@@ -302,9 +302,8 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
     private void updateStatus() {
         if (status == null) return;
         boolean online = peer != null && peer.isOnline(System.currentTimeMillis());
-        String mode = online ? getString(R.string.status_direct) : getString(R.string.status_offline);
-        String id = peer == null ? "--------" : peer.shortId();
-        String line = mode + "  " + id + (peer != null && peer.trusted ? "" : "  ·  未信任");
+        String line = online ? "在线" : "离线";
+        if (peer != null && !peer.trusted) line += "  ·  未信任";
         if (queueTotal > 0) {
             // 多选之后用户需要知道"还有几个在后面"：第几个/共几个
             int cur = Math.min(queueDone + 1, queueTotal);
@@ -1376,7 +1375,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         if (peer == null) return;
         final boolean trusted = core.prefs.isTrusted(peer.deviceId);
         Ui.confirm(this, getString(R.string.trust_title),
-                "设备：" + peer.displayName() + "\n短 ID：" + peer.shortId() + "\n地址：" + peer.address()
+                "设备：" + peer.displayName() + "\n设备编号：" + peer.shortId() + "\n地址：" + peer.address()
                         + "\n信任状态：" + (trusted ? "已信任" : "未信任"),
                 trusted ? "已信任该设备（点击取消信任）" : "信任该设备", new Ui.OnClick() {
                     @Override

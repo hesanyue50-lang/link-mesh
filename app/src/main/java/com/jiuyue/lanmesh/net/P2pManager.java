@@ -108,7 +108,7 @@ public class P2pManager {
 
     public void startOffer() {
         close();
-        setState(ST_CONNECTING, "正在生成邀请码…");
+        setState(ST_CONNECTING, "正在准备连接二维码…");
         session = new WebRtcSession();
         session.startOffer(ctx, new SessionCallback());
     }
@@ -116,7 +116,7 @@ public class P2pManager {
     public void acceptOffer(String code) {
         Log.i(TAG, "acceptOffer codeLen=" + (code == null ? 0 : code.length()));
         close();
-        setState(ST_CONNECTING, "正在解析邀请码并生成应答码…");
+        setState(ST_CONNECTING, "正在准备确认码…");
         session = new WebRtcSession();
         session.acceptOffer(ctx, code, new SessionCallback());
     }
@@ -126,13 +126,13 @@ public class P2pManager {
             setState(ST_FAILED, "请先发起连接");
             return;
         }
-        setState(ST_CONNECTING, "正在应用应答码…");
+        setState(ST_CONNECTING, "正在连接…");
         session.applyAnswer(code);
     }
 
     public boolean sendText(String text) {
         if (session == null || !session.isConnected()) {
-            Bus.toast("P2P 尚未连接");
+            Bus.toast("还没连上，先在「远程」页发起或加入连接");
             return false;
         }
         boolean ok = session.sendText(text);
@@ -176,7 +176,7 @@ public class P2pManager {
     public void sendFiles(final java.util.List<P2pFile> files) {
         if (files == null || files.isEmpty()) return;
         if (!isConnected()) {
-            Bus.toast("P2P 尚未连接");
+            Bus.toast("还没连上，先在「远程」页发起或加入连接");
             return;
         }
         int added = 0;
@@ -365,15 +365,15 @@ public class P2pManager {
             localCode = signal.encode();
             Log.i(TAG, "onLocalSignal type=" + signal.type + " codeLen=" + localCode.length());
             if (LOCAL_TYPE_OFFER.equals(signal.type)) {
-                setState(ST_OFFER_READY, "把邀请码发给对方，然后粘贴对方的应答码");
+                setState(ST_OFFER_READY, "让对方扫上面的二维码；对方扫完会回给你一个确认码，点「粘贴对方的确认码」填进来");
             } else {
-                setState(ST_ANSWER_READY, "把应答码发给对方");
+                setState(ST_ANSWER_READY, "把这个码回给对方，等它连上");
             }
         }
 
         @Override
         public void onConnected() {
-            setState(ST_CONNECTED, "P2P 直连已建立");
+            setState(ST_CONNECTED, "");
             // 1.5 秒后读一次链路统计（此时 candidate-pair 已选中）
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                     new Runnable() {

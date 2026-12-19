@@ -104,7 +104,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="8dp"
-            android:text="@string/identity"
+            android:text="本机"
             style="@style/TextLabel" />
 
         <LinearLayout
@@ -227,7 +227,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="8dp"
-            android:text="网络与导航"
+            android:text="底部导航"
             style="@style/TextLabel" />
 
         <LinearLayout
@@ -251,14 +251,14 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="导航栏管理"
+                    android:text="底部导航栏"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="排序 / 隐藏 / 主页"
+                    android:text="调整顺序、隐藏页面"
                     android:textColor="@color/text_faint"
                     android:textSize="11sp" />
 
@@ -377,7 +377,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="网页消息自动进剪贴板"
+                    android:text="电脑发来的文字自动复制到剪贴板"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -403,7 +403,7 @@
                 android:textColor="@color/text_faint"
                 android:textSize="11sp"
                 android:lineSpacingExtra="3dp"
-                android:text="开启后，两台设备必须填相同口令才能连上，App 之间的聊天与文件用 AES-GCM 加密。口令越短越容易被猜出，建议 8 位以上；口令只保存在本机，不会外发。对方是旧版本时会直接拒绝，不会退回明文。网页端（浏览器）走 HTTP，不在此加密范围内。" />
+                android:text="开启后，两台设备要填同一个口令才能互传，内容全程加密。口令只存在本机。网页端不加密。" />
         </LinearLayout>
 
         <!-- 下载 -->
@@ -412,7 +412,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="8dp"
-            android:text="下载"
+            android:text="接收文件"
             style="@style/TextLabel" />
 
         <LinearLayout
@@ -436,7 +436,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="保存目录（公共文件夹）"
+                    android:text="文件保存到哪里"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -514,7 +514,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="打开下载目录"
+                    android:text="打开保存文件夹"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -547,7 +547,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="清空保存目录"
+                    android:text="清空保存文件夹"
                     android:textColor="@color/danger"
                     android:textSize="14sp" />
 
@@ -580,7 +580,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="清理传输文件"
+                    android:text="清理已接收的文件"
                     android:textColor="@color/danger"
                     android:textSize="14sp" />
 
@@ -612,7 +612,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="8dp"
-            android:text="后台保活"
+            android:text="后台运行"
             style="@style/TextLabel" />
 
         <LinearLayout
@@ -636,7 +636,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="自启动权限设置"
+                    android:text="允许开机自动启动"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -669,7 +669,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="忽略电池优化"
+                    android:text="允许后台长时间运行"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -711,7 +711,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="厂商后台白名单设置"
+                    android:text="各品牌后台设置入口"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
 
@@ -731,7 +731,7 @@
                 android:paddingTop="6dp"
                 android:paddingBottom="12dp"
                 android:lineSpacingExtra="3dp"
-                android:text="各品牌路径：小米 安全中心 → 应用管理 → 自启动；华为 手机管家 → 应用启动管理；OPPO/realme 手机管家 → 权限隐私 → 自启动管理；vivo/iQOO i管家 → 应用管理 → 自启动；三星 电池 → 后台使用限制。找不到时在系统设置里搜索「自启动」或「后台运行」。"
+                android:text="被系统杀掉就收不到文件。各品牌入口不一样：小米在「安全中心 → 自启动」，华为在「应用启动管理」，vivo 在「i管家 → 自启动」。找不到就在系统设置里搜「自启动」。"
                 android:textColor="@color/text_faint"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -742,7 +742,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="8dp"
-            android:text="@string/diagnostics"
+            android:text="其它"
             style="@style/TextLabel" />
 
         <LinearLayout

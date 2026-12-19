@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 远程传输：两台设备不在同一个 Wi-Fi 时的通道。
+     只留三步说明 + 两个动作（发起 / 加入）+ 连接后的发送栏；
+     技术细节（API、STUN、日志级别）不再摆在正文里。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -28,17 +31,28 @@
             style="@style/TextCaption" />
 
         <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:lineSpacingExtra="3dp"
+            android:text="一台点「我来发起」，另一台点「我来加入」，对着屏幕扫码（或粘贴连接码）就能连上"
+            android:textColor="@color/text_dim"
+            android:textSize="12sp" />
+
+        <!-- 连接状态 / 出错提示（默认不显示，有内容才显示） -->
+        <TextView
             android:id="@+id/tv_p2p_state"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/bg_panel"
             android:lineSpacingExtra="5dp"
-            android:padding="18dp"
+            android:padding="16dp"
             android:textColor="@color/text"
             android:textSize="13sp"
-            android:text="@string/p2p_checking" />
+            android:visibility="gone" />
 
+        <!-- 两个主操作 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -54,7 +68,7 @@
                 android:gravity="center"
                 android:paddingTop="14dp"
                 android:paddingBottom="14dp"
-                android:text="发起连接"
+                android:text="① 我来发起"
                 android:textColor="@color/on_accent"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -69,7 +83,7 @@
                 android:gravity="center"
                 android:paddingTop="14dp"
                 android:paddingBottom="14dp"
-                android:text="加入连接"
+                android:text="② 我来加入"
                 android:textColor="@color/text"
                 android:textSize="14sp" />
         </LinearLayout>
@@ -83,7 +97,7 @@
             android:gravity="center"
             android:paddingTop="12dp"
             android:paddingBottom="12dp"
-            android:text="粘贴对方的应答码"
+            android:text="粘贴对方的确认码"
             android:textColor="@color/accent"
             android:textSize="13sp"
             android:visibility="gone" />
@@ -97,7 +111,7 @@
             android:gravity="center"
             android:paddingTop="12dp"
             android:paddingBottom="12dp"
-            android:text="查看二维码"
+            android:text="显示连接二维码"
             android:textColor="@color/text"
             android:textSize="13sp"
             android:visibility="gone" />
@@ -111,14 +125,24 @@
             android:gravity="center"
             android:paddingTop="12dp"
             android:paddingBottom="12dp"
-            android:text="断开 P2P"
+            android:text="断开连接"
             android:textColor="@color/text_dim"
-            android:textSize="13sp" />
+            android:textSize="13sp"
+            android:visibility="gone" />
 
+        <!-- 连接详情 / 日志：只有出错时才显示，平时不占地方也不吓人 -->
+        <LinearLayout
+            android:id="@+id/p2p_log_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+        <!-- 连接详情（排查问题用） -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
+            android:layout_marginTop="20dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -126,7 +150,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="连接日志"
+                android:text="连接详情"
                 style="@style/TextLabel" />
 
             <TextView
@@ -138,7 +162,7 @@
                 android:paddingRight="12dp"
                 android:paddingTop="6dp"
                 android:paddingBottom="6dp"
-                android:text="清除"
+                android:text="清空"
                 android:textColor="@color/text_dim"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -153,8 +177,9 @@
             android:padding="14dp"
             android:textColor="@color/text_dim"
             android:textSize="11sp"
-            android:typeface="monospace"
-            android:text="尚未连接" />
+            android:text="还没有连接" />
+
+        </LinearLayout>
 
         <TextView
             android:id="@+id/btn_p2p_retry"
@@ -167,22 +192,15 @@
             android:paddingBottom="13dp"
             android:text="@string/p2p_retry"
             android:textColor="@color/text"
-            android:textSize="13sp" />
+            android:textSize="13sp"
+            android:visibility="gone" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:lineSpacingExtra="5dp"
-            android:text="@string/p2p_stage2_hint"
-            android:textColor="@color/text_dim"
-            android:textSize="12sp" />
-
+        <!-- 连上后的发送栏 -->
         <LinearLayout
             android:id="@+id/p2p_send_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="14dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -232,15 +250,5 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/tv_api"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:textColor="@color/text_faint"
-            android:textSize="10sp"
-            android:typeface="monospace"
-            android:text="API -" />
     </LinearLayout>
 </ScrollView>

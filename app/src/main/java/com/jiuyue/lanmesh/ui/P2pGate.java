@@ -74,13 +74,12 @@ public final class P2pGate {
                 factory.getMethod("initialize", options).invoke(null, opts);
                 return null;
             } catch (Throwable initError) {
-                return "WebRTC 初始化失败：" + initError.getClass().getSimpleName()
-                        + (initError.getMessage() == null ? "" : " " + initError.getMessage());
+                return "远程传输启动失败：" + initError.getClass().getSimpleName();
             }
         } catch (ClassNotFoundException e) {
-            return "当前安装包未集成 WebRTC 运行库（阶段一仅局域网）";
+            return "这个安装包没有带上远程传输功能";
         } catch (Throwable t) {
-            return "WebRTC 不可用：" + t.getClass().getSimpleName();
+            return "远程传输不可用：" + t.getClass().getSimpleName();
         }
     }
 }

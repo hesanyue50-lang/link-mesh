@@ -103,9 +103,9 @@ public class WebRtcSession {
                     }
                 }
                 String why = srflx == 0
-                        ? "本机没有拿到公网候选（STUN 全超时），当前网络可能禁止 UDP"
-                        : (host == 0 ? "没有局域网候选，双方可能不在同一网段" : "可能是对称型 NAT 或防火墙拦截");
-                fail("60 秒内未能建立 P2P 连接：" + why + "。局域网传输仍可用");
+                        ? "当前网络限制比较严（获取不到对外地址）"
+                        : (host == 0 ? "两台设备看起来不在同一个网络" : "双方网络都做了限制");
+                fail("60 秒内没能连上：" + why + "。可以换一个网络（比如手机热点）再试，或者两台设备连同一个 Wi-Fi 用「附近设备」传");
             }
         }
     };
@@ -150,7 +150,7 @@ public class WebRtcSession {
         this.callback = cb;
         this.isOfferer = true;
         if (!ensureFactory(ctx)) {
-            fail("WebRTC 初始化失败");
+            fail("远程传输启动失败");
             return;
         }
         try {
@@ -192,7 +192,7 @@ public class WebRtcSession {
         this.callback = cb;
         this.isOfferer = false;
         if (!ensureFactory(ctx)) {
-            fail("WebRTC 初始化失败");
+            fail("远程传输启动失败");
             return;
         }
         final P2pSignal remote = P2pSignal.decode(code);
@@ -493,7 +493,7 @@ public class WebRtcSession {
         @Override
         public void onIceConnectionChange(PeerConnection.IceConnectionState iceConnectionState) {
             if (iceConnectionState == PeerConnection.IceConnectionState.FAILED) {
-                fail("打洞失败：双方可能处于对称型 NAT 或被防火墙拦截。建议 ①同一 Wi-Fi 下改用局域网传输 ②换到有 IPv6 的网络 ③切换网络后重试");
+                fail("没能直接连上。可以试试：① 两台设备连同一个 Wi-Fi，用首页的「附近设备」 ② 换一个网络（比如手机热点）再试");
             }
         }
 
