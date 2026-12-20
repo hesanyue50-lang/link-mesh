@@ -10,7 +10,6 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.HorizontalScrollView;
 
 /**
@@ -174,7 +173,8 @@ public class PanelPager extends HorizontalScrollView {
         }
         final int to = target * pageWidth;
         cancelAnim();
-        if (!smooth || Math.abs(getScrollX() - to) < 2) {
+        // 系统关掉动画时，分页吸附也直接到位，不播这段滚动
+        if (!smooth || Motion.reduced(getContext()) || Math.abs(getScrollX() - to) < 2) {
             scrollTo(to, 0);
             settle(target);
             return;
@@ -186,20 +186,33 @@ public class PanelPager extends HorizontalScrollView {
         animFrom = getScrollX();
         animTo = to;
         int dist = Math.abs(animTo - animFrom);
-        long dur = Math.min(ANIM_MAX_MS, ANIM_MIN_MS + dist / 2L);
+        long dur = Math.min(360L, ANIM_MIN_MS + dist / 6L);
         anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(dur);
-        anim.setInterpolator(new DecelerateInterpolator(1.6f));
+        // 抽屉曲线：快速离开手指、柔和收尾，比纯减速更有重量感
+        anim.setInterpolator(Motion.DRAWER);
+        final int fromX = animFrom;
+        final int toX = animTo;
         anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
             public void onAnimationUpdate(ValueAnimator a) {
                 float f = (Float) a.getAnimatedValue();
-                scrollTo((int) (animFrom + (animTo - animFrom) * f), 0);
+                scrollTo((int) (fromX + (toX - fromX) * f), 0);
             }
         });
         anim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator a) {
+                cancelled = true;
+            }
+
             @Override
             public void onAnimationEnd(Animator a) {
+                // ValueAnimator.cancel() 也会回调 onAnimationEnd：
+                // 被新的点击/手势打断时绝不能把页面拉回旧目标再 settle 一次
+                if (cancelled) return;
                 scrollTo(animTo, 0);
                 settle(page);
             }
@@ -209,8 +222,9 @@ public class PanelPager extends HorizontalScrollView {
 
     private void cancelAnim() {
         if (anim != null) {
-            anim.cancel();
+            ValueAnimator a = anim;
             anim = null;
+            a.cancel();
         }
     }
 

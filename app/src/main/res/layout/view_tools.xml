@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/tools_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:paddingLeft="20dp"
-    android:paddingRight="20dp"
-    android:paddingTop="12dp">
+    android:clipToPadding="false"
+    android:fillViewport="true"
+    android:scrollbars="none">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingLeft="20dp"
+        android:paddingRight="20dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="24dp">
 
     <TextView
         android:id="@+id/tv_tools_title"
@@ -177,14 +185,31 @@
             android:textSize="11sp"
             android:typeface="monospace" />
 
-        <Switch
-            android:id="@+id/sw_tools_dav"
+        <LinearLayout
+            android:id="@+id/row_tools_dav"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="开启（WebDAV）"
-            android:textColor="@color/text"
-            android:textSize="13sp" />
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="开启（WebDAV）"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <com.jiuyue.lanmesh.ui.AnimSwitch
+                android:id="@+id/sw_tools_dav"
+                android:layout_width="52dp"
+                android:layout_height="32dp"
+                android:clickable="false"
+                android:focusable="false" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/btn_tools_dav_pw"
@@ -243,14 +268,31 @@
                 style="@style/TextTitle2" />
         </LinearLayout>
 
-        <Switch
-            android:id="@+id/sw_tools_clip"
+        <LinearLayout
+            android:id="@+id/row_tools_clip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="开启自动同步"
-            android:textColor="@color/text"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="开启自动同步"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <com.jiuyue.lanmesh.ui.AnimSwitch
+                android:id="@+id/sw_tools_clip"
+                android:layout_width="52dp"
+                android:layout_height="32dp"
+                android:clickable="false"
+                android:focusable="false" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tv_tools_clip_hint"
@@ -283,7 +325,7 @@
         <Button
             android:id="@+id/btn_tools_hist_clear"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="44dp"
             android:background="@drawable/bg_btn_ghost"
             android:gravity="center"
             android:minHeight="0dp"
@@ -292,32 +334,59 @@
             android:paddingRight="14dp"
             android:text="清空"
             android:textColor="@color/text_dim"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- 列表占满剩余空间：外层固定，列表自己滚，避免嵌套滚动 -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="4dp"
-        android:layout_weight="1">
-
-        <ListView
-            android:id="@+id/lv_tools_hist"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingBottom="88dp"
-            android:scrollbars="none" />
-
-        <TextView
-            android:id="@+id/tv_tools_hist_empty"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:text="还没有传输记录"
-            android:textColor="@color/text_faint"
             android:textSize="12sp"
             android:visibility="gone" />
-    </FrameLayout>
-</LinearLayout>
+    </LinearLayout>
+
+    <!-- 卡片和传输记录一起滚：整页是 ScrollView，记录不再被底部导航挡死 -->
+    <LinearLayout
+        android:id="@+id/hist_root"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/tv_tools_hist_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingTop="28dp"
+            android:paddingBottom="20dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_circle_ghost"
+                android:padding="16dp"
+                android:src="@drawable/ic_hist_send"
+                android:tint="@color/text_faint"
+                app:tint="@color/text_faint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="还没有传输记录"
+                android:textColor="@color/text_dim"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="传过的文件会出现在这里"
+                android:textColor="@color/text_faint"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/hist_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </LinearLayout>
+    </LinearLayout>
+</ScrollView>

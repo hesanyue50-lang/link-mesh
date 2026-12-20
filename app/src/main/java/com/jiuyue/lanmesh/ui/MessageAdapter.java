@@ -16,7 +16,9 @@ import com.jiuyue.lanmesh.model.ChatMessage;
 import com.jiuyue.lanmesh.model.Peer;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 消息列表适配器。
@@ -28,6 +30,10 @@ public class MessageAdapter extends BaseAdapter {
 
     private final Context ctx;
     private final List<ChatMessage> data = new ArrayList<ChatMessage>();
+    /** 还没绑定过的消息：msgId -> 入场延迟（ms）。新消息延迟 0；首次串行加载做 stagger。 */
+    private final Map<String, Long> pendingReveal = new HashMap<String, Long>();
+    /** 首次加载时已绑定消息的计数：按"实际出现在屏幕上"的顺序给延迟，长会话不会全挤在封顶值。 */
+    private int initialRevealCounter;
     private Peer peer;
 
     public MessageAdapter(Context ctx) {
@@ -42,6 +48,23 @@ public class MessageAdapter extends BaseAdapter {
     public void setData(List<ChatMessage> list) {
         data.clear();
         if (list != null) data.addAll(list);
+        pendingReveal.clear();
+        initialRevealCounter = 0;
+        notifyDataSetChanged();
+    }
+
+    /** 首次加载：按顺序给每条消息排一个递增延迟，整屏消息依次浮出来。 */
+    public void setDataAnimated(List<ChatMessage> list) {
+        data.clear();
+        if (list != null) data.addAll(list);
+        pendingReveal.clear();
+        initialRevealCounter = 0;
+        for (int i = 0; i < data.size(); i++) {
+            ChatMessage m = data.get(i);
+            if (m.msgId == null) continue;
+            // -1 = 排队等第一次被绑定时，按绑定顺序算延迟
+            pendingReveal.put(m.msgId, -1L);
+        }
         notifyDataSetChanged();
     }
 
@@ -54,6 +77,7 @@ public class MessageAdapter extends BaseAdapter {
             }
         }
         data.add(m);
+        if (m.msgId != null) pendingReveal.put(m.msgId, 0L);
         notifyDataSetChanged();
     }
 
@@ -68,6 +92,7 @@ public class MessageAdapter extends BaseAdapter {
         }
         // 未在列表中（例如接收文件消息比 UI 先完成），补进来
         data.add(m);
+        if (m.msgId != null) pendingReveal.put(m.msgId, 0L);
         notifyDataSetChanged();
     }
 
@@ -110,6 +135,30 @@ public class MessageAdapter extends BaseAdapter {
         }
 
         ChatMessage m = data.get(position);
+        Long pendingDelay = m.msgId == null ? null : pendingReveal.remove(m.msgId);
+        boolean animateIn = pendingDelay != null;
+        boolean freshMessage = pendingDelay != null && pendingDelay.longValue() >= 0L;
+        long animDelay = 0L;
+        if (pendingDelay != null) {
+            if (pendingDelay.longValue() < 0L) {
+                animDelay = Math.min(180L, initialRevealCounter * 26L);
+                initialRevealCounter++;
+            } else {
+                animDelay = pendingDelay.longValue();
+            }
+        }
+        boolean sameRow = m.msgId != null && m.msgId.equals(h.rowKey);
+        if (!sameRow) {
+            // 复用的行先归零，免得上一条的淡入/缩放残留到新内容上
+            convertView.animate().cancel();
+            convertView.setAlpha(1f);
+            convertView.setTranslationX(0f);
+            convertView.setTranslationY(0f);
+            convertView.setScaleX(1f);
+            convertView.setScaleY(1f);
+            h.rowKey = m.msgId;
+            h.lastStatus = null;
+        }
         boolean out = m.isOutgoing();
         // 对齐：自己的消息靠右，对方靠左；同时用 padding 限制气泡最大宽度
         h.root.setGravity(out ? Gravity.END : Gravity.START);
@@ -132,6 +181,7 @@ public class MessageAdapter extends BaseAdapter {
             h.body.setTextColor(ctx.getResources().getColor(R.color.text_faint));
             h.body.setText(m.text);
             h.fileBox.setVisibility(View.GONE);
+            if (animateIn) Motion.reveal(convertView, animDelay, 12f);
             return convertView;
         }
 
@@ -213,6 +263,11 @@ public class MessageAdapter extends BaseAdapter {
                     h.fileStatus.setText(m.progress + "%  " + speed);
                 }
             }
+            // 文件刚完成的这一下弹一下：只播一次，是"传输到位"的完成感
+            boolean justDone = sameRow && ChatMessage.ST_DONE.equals(m.status)
+                    && !ChatMessage.ST_DONE.equals(h.lastStatus);
+            h.lastStatus = m.status;
+            if (justDone) Motion.pulse(h.fileStatus, 1.18f);
         } else {
             h.fileBox.setVisibility(View.GONE);
             h.body.setVisibility(View.VISIBLE);
@@ -224,10 +279,18 @@ public class MessageAdapter extends BaseAdapter {
                 h.body.setTextColor(ctx.getResources().getColor(R.color.danger));
             }
         }
+        if (animateIn) {
+            // 新消息从输入栏方向（自己发的浮得更高）弹上来；历史消息只轻轻浮起
+            float rise = freshMessage ? (out ? 30f : 18f) : 12f;
+            float scale = freshMessage ? 0.92f : 0.96f;
+            Motion.revealPop(convertView, animDelay, rise, scale);
+        }
         return convertView;
     }
 
     private static class Holder {
+        String rowKey;
+        String lastStatus;
         LinearLayout root;
         TextView meta;
         View bubble;

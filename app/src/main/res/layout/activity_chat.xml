@@ -18,15 +18,15 @@
 
         <TextView
             android:id="@+id/btn_back"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_marginRight="12dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingBottom="3dp"
+            android:paddingBottom="2dp"
             android:text="‹"
             android:textColor="@color/text"
-            android:textSize="24sp" />
+            android:textSize="26sp" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -57,15 +57,12 @@
 
         <TextView
             android:id="@+id/btn_chat_menu"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingLeft="12dp"
-            android:paddingRight="8dp"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:gravity="center"
             android:text="⋮"
             android:textColor="@color/text_dim"
-            android:textSize="20sp" />
+            android:textSize="22sp" />
     </LinearLayout>
 
     <View
@@ -73,23 +70,41 @@
         android:layout_height="1dp"
         android:background="@color/stroke" />
 
-    <ListView
-        android:id="@+id/list_messages"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:divider="@null"
-        android:dividerHeight="0dp"
-        android:scrollbars="none"
-        android:stackFromBottom="true"
-        android:transcriptMode="normal"
-        android:listSelector="@android:color/transparent"
-        android:cacheColorHint="@android:color/transparent"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="6dp"
-        android:clipToPadding="false" />
+        android:layout_weight="1">
+
+        <ListView
+            android:id="@+id/list_messages"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbars="none"
+            android:stackFromBottom="true"
+            android:transcriptMode="normal"
+            android:listSelector="@android:color/transparent"
+            android:cacheColorHint="@android:color/transparent"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="6dp"
+            android:clipToPadding="false" />
+
+        <TextView
+            android:id="@+id/tv_chat_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:lineSpacingExtra="8dp"
+            android:paddingLeft="24dp"
+            android:paddingRight="24dp"
+            android:text="还没有消息&#10;发条文字，或点下面的 + 传文件"
+            android:textColor="@color/text_faint"
+            android:textSize="13sp" />
+    </FrameLayout>
 
     <View
         android:layout_width="match_parent"
@@ -139,6 +154,7 @@
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_btn_primary"
             android:gravity="center"
+            android:minHeight="44dp"
             android:paddingLeft="16dp"
             android:paddingRight="16dp"
             android:paddingTop="11dp"

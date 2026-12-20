@@ -19,6 +19,24 @@
         <item name="android:textColorHint">@color/text_faint</item>
     </style>
 
+    <!--
+      聊天页用透明窗口叠在主界面上：系统窗口动画全部关掉（Android 14 上系统默认的
+      进入/退出动画是半透明淡入淡出 + 位移，两层叠着会互相透字）。
+      进出场改由 ChatActivity 自己把不透明根视图整页横移，主界面原地留在背后。
+    -->
+    <style name="ChatWindowAnimation" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@null</item>
+        <item name="android:activityOpenExitAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:activityCloseExitAnimation">@null</item>
+    </style>
+
+    <style name="ChatTheme" parent="AppTheme">
+        <item name="android:windowAnimationStyle">@style/ChatWindowAnimation</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+
     <!-- 自绘对话框主题：背景透明（圆角由布局自己画），避免系统默认亮色弹窗 -->
     <style name="DarkDialogTheme" parent="Theme.AppCompat.DayNight.Dialog.Alert">
         <item name="android:windowBackground">@android:color/transparent</item>

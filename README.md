@@ -68,7 +68,7 @@ Link Mesh 就是干这个的。整个过程不经过任何服务器——不是"
 
 | 渠道 | 说明 |
 |---|---|
-| GitHub Releases | 下载 `LinkMesh.apk`，直接安装 |
+| GitHub Releases | [下载最新版 APK](https://github.com/hesanyue50-lang/link-mesh/releases/latest)（当前 `v1.13.1`） |
 | 网页端互传 | 已安装的设备在网页上点「下载 App」 |
 
 > 应用内也可以直接把安装包发给对方（聊天页 `+` → 发送本应用安装包）。

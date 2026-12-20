@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="tag_pressable" type="id" />
+    <item name="tag_press_anim" type="id" />
+    <item name="tag_nav_tint" type="id" />
+    <item name="tag_row_press_target" type="id" />
+</resources>

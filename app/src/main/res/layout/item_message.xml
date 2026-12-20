@@ -10,9 +10,9 @@
         android:id="@+id/msg_meta"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingBottom="3dp"
+        android:paddingBottom="4dp"
         android:textColor="@color/text_faint"
-        android:textSize="9sp"
+        android:textSize="10sp"
         android:typeface="monospace"
         android:text="00-00 00:00" />
 
@@ -29,8 +29,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:textColor="@color/text"
-            android:textSize="14sp"
-            android:lineSpacingExtra="3dp"
+            android:textSize="15sp"
+            android:lineSpacingExtra="4dp"
             android:text="" />
 
         <LinearLayout
@@ -45,7 +45,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:textColor="@color/text"
-                android:textSize="13sp"
+                android:textSize="14sp"
                 android:singleLine="true"
                 android:ellipsize="middle"
                 android:text="file.bin" />
@@ -54,9 +54,9 @@
                 android:id="@+id/msg_file_info"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="4dp"
                 android:textColor="@color/text_faint"
-                android:textSize="9sp"
+                android:textSize="10sp"
                 android:typeface="monospace"
                 android:text="0 B" />
 
@@ -76,7 +76,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="5dp"
                 android:textColor="@color/accent"
-                android:textSize="9sp"
+                android:textSize="10sp"
                 android:typeface="monospace"
                 android:text="0%" />
 
@@ -91,19 +91,19 @@
                 <TextView
                     android:id="@+id/btn_pause_resume"
                     android:layout_width="wrap_content"
-                    android:layout_height="28dp"
+                    android:layout_height="36dp"
                     android:background="@drawable/bg_btn_ghost"
                     android:gravity="center"
                     android:paddingLeft="12dp"
                     android:paddingRight="12dp"
                     android:text="暂停"
                     android:textColor="@color/text_dim"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/btn_cancel_transfer"
                     android:layout_width="wrap_content"
-                    android:layout_height="28dp"
+                    android:layout_height="36dp"
                     android:layout_marginLeft="8dp"
                     android:background="@drawable/bg_btn_ghost"
                     android:gravity="center"
@@ -111,7 +111,7 @@
                     android:paddingRight="12dp"
                     android:text="取消"
                     android:textColor="@color/danger"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

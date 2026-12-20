@@ -33,7 +33,7 @@ public final class NavManager {
     private NavManager() {}
 
     public static void show(final Activity act, final Runnable onChanged) {
-        final Dialog d = new Dialog(act, R.style.DarkDialogTheme);
+        final Dialog d = Ui.newDialog(act);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         final LinearLayout root = new LinearLayout(act);
@@ -116,8 +116,12 @@ public final class NavManager {
                     rowByKey.put(key, row);
                     box.addView(row);
                 }
-                box.setAlpha(0f);
-                box.animate().alpha(1f).setDuration(160).start();
+                if (Motion.reduced(act)) {
+                    box.setAlpha(1f);
+                } else {
+                    box.setAlpha(0f);
+                    box.animate().alpha(1f).setDuration(160).start();
+                }
             }
         };
         rebuild[0].run();
@@ -302,6 +306,7 @@ public final class NavManager {
         t.setBackgroundResource(R.drawable.bg_btn_ghost);
         t.setPadding(Ui.dp(a, 9), Ui.dp(a, 6), Ui.dp(a, 9), Ui.dp(a, 6));
         t.setOnClickListener(l);
+        Ui.pressable(t);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = Ui.dp(a, 4);

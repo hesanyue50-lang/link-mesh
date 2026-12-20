@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ImageView;
 import android.graphics.Bitmap;
@@ -76,8 +77,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private PanelPager pager;
     private View segWrap;
-    private View segSlider;
+    private NavPill segSlider;
+    /** 底部导航按下时选中图标的额外放大比例；0 为静息。 */
+    private float navPressBoost = 0f;
+    private int navPressKey = -1;
+    private android.animation.ValueAnimator navPressAnim;
     private View segTabs;
+    private View navContainer;
+    private View navScrim;
     private View navLan;
     private View navTools;
     private View navP2p;
@@ -137,6 +144,12 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private View pageRow;
     private TextView tvBatteryState;
     private com.jiuyue.lanmesh.ui.AnimSwitch swToolsWeb;
+
+    /** 当前已经停稳的页索引（-1 = 还没首次落定）。用来分辨"首次进场"与普通滑动落定。 */
+    private int settledPage = -1;
+    private boolean firstPageRevealPending = true;
+    private String lastCountText;
+    private android.animation.ValueAnimator bannerAnim;
 
     private int currentTab = TAB_LAN;
     private final Queue<NetService.TrustRequest> trustQueue = new LinkedList<NetService.TrustRequest>();
@@ -208,7 +221,18 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         setupP2pPage();
         setupSettingsPage();
         setupToolsPage();
+        // 首屏内容先藏到下方，等第一次落定再依次浮起（避免首帧闪完整页面）
+        Motion.preparePage(pageOf(currentTab));
         setupPager();
+        pageRow.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (settledPage >= 0 || isFinishing() || isDestroyed()) return;
+                // 极端情况（分页容器没触发 pending 落定）也必须把页面放出来
+                firstPageRevealPending = false;
+                Motion.revealPage(pageOf(currentTab));
+            }
+        }, 220L);
 
         if (core.prefs.clipSyncEnabled()) applyClipSync(true);
         ensureService();
@@ -217,6 +241,10 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         refresh();
         refreshSettings();
         refreshTools();
+        // 把所有可点的卡片 / 按钮统一装上按压缩放（带 spring 回弹）
+        Ui.pressAll(findViewById(R.id.main_root));
+        // 底部导航单独处理：按下图标就放大，抬手立刻弹簧回弹，不再等页面落定后"Duang"一下
+        setupNavPressFeedback();
         // 分享进来的文件必须等服务与发现流程起来再弹设备列表：
         // 原来在 ensureService 之前调用，冷启动时设备列表必然是空的，
         // 只会得到一句"附近还没有在线设备"，然后没有任何重发入口。
@@ -234,6 +262,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
         if (AppCore.themeFadeIn) {
             AppCore.themeFadeIn = false;
+            if (Motion.reduced(this)) {
+                // 系统关了动画：新界面直接到位
+            } else {
             final android.view.ViewGroup decor =
                     (android.view.ViewGroup) getWindow().getDecorView();
             final View veil = new View(this);
@@ -251,9 +282,12 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                     }
                 }
             };
-            veil.animate().alpha(0f).setDuration(240).withEndAction(remove).start();
+            veil.animate().alpha(0f).setDuration(320)
+                    .setInterpolator(Motion.EMPHASIZED_DECELERATE)
+                    .withEndAction(remove).start();
             // 兜底：动画被打断时也必须移除遮罩，否则会一直盖着
             veil.postDelayed(remove, 900);
+            }
         }
     }
 
@@ -310,12 +344,32 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (Build.VERSION.SDK_INT >= 21) {
             seg.setElevation(0f);
         }
+        // 导航条入场：从下方 26dp 处浮上来 + 淡入，给首屏一个"浮起来"的开场
+        if (!Motion.reduced(this)) {
+            nav.setAlpha(0f);
+            nav.setTranslationY(Ui.dp(this, 26));
+            if (navScrim != null) navScrim.setAlpha(0f);
+        }
 
         nav.post(new Runnable() {
             @Override
             public void run() {
                 int used = seg.getHeight() + nav.getPaddingTop() + nav.getPaddingBottom();
                 applyContentBottomInset(used + Ui.dp(MainActivity.this, 8));
+                if (!Motion.reduced(MainActivity.this)) {
+                    nav.animate()
+                            .alpha(1f)
+                            .translationY(0f)
+                            .setStartDelay(120L)
+                            .setDuration(420L)
+                            .setInterpolator(Motion.EMPHASIZED_DECELERATE)
+                            .start();
+                    if (navScrim != null) {
+                        navScrim.animate().alpha(1f).setStartDelay(160L)
+                                .setDuration(420L)
+                                .setInterpolator(Motion.EMPHASIZED_DECELERATE).start();
+                    }
+                }
             }
         });
     }
@@ -331,13 +385,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             lan.setPadding(lan.getPaddingLeft(), lan.getPaddingTop(),
                     lan.getPaddingRight(), px);
         }
-        // 工具页根是 LinearLayout，垫根布局会把列表压矮，只调列表自己的底部留白
-        android.view.View toolsHist = findViewById(R.id.lv_tools_hist);
-        if (toolsHist != null) {
-            toolsHist.setPadding(toolsHist.getPaddingLeft(), toolsHist.getPaddingTop(),
-                    toolsHist.getPaddingRight(), px);
-        }
-        int[] scrollPages = new int[]{R.id.page_p2p, R.id.page_settings};
+        // 工具页整页是 ScrollView，和 P2P/设置页一样把底部留白加在滚动容器上：
+        // 卡片和记录一起滚，最后一条记录也能完整滚到悬浮导航上方
+        int[] scrollPages = new int[]{R.id.page_p2p, R.id.page_settings, R.id.page_tools};
         for (int id : scrollPages) {
             android.view.View sv = findViewById(id);
             if (sv == null) continue;
@@ -356,8 +406,10 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
         pager = (PanelPager) findViewById(R.id.panel_pager);
         segWrap = findViewById(R.id.seg_wrap);
-        segSlider = findViewById(R.id.nav_slider);
+        segSlider = (NavPill) findViewById(R.id.nav_slider);
         segTabs = findViewById(R.id.seg_tabs);
+        navContainer = findViewById(R.id.nav_container);
+        navScrim = findViewById(R.id.nav_scrim);
 
         navLan = findViewById(R.id.nav_lan);
         navP2p = findViewById(R.id.nav_p2p);
@@ -409,8 +461,23 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private void setupLanPage() {
         adapter = new PeerAdapter(this);
+        adapter.setListener(new PeerAdapter.Listener() {
+            @Override
+            public void onPeerClick(Peer p) {
+                if (p == null) return;
+                Intent i = new Intent(MainActivity.this, ChatActivity.class);
+                i.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
+                openChat(i);
+            }
+
+            @Override
+            public void onPeerLongClick(Peer p) {
+                if (p != null) showPeerInfo(p);
+            }
+        });
         listView.setAdapter(adapter);
         listView.setEmptyView(tvEmpty);
+        Ui.pressRowList(listView);
 
         findViewById(R.id.row_lan_main).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -456,7 +523,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 btnRefresh.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        btnRefresh.setText("刷新");
+                        btnRefresh.setText("重新搜索");
                         btnRefresh.setBackgroundResource(R.drawable.bg_btn_ghost);
                         btnRefresh.setTextColor(getResources().getColor(R.color.text));
                     }
@@ -484,27 +551,28 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 @Override
                 public void onClick(View v) {
                     core.prefs.setHideWebBanner(true);
-                    applyWebBanner();
+                    applyWebBanner(true);
                     Ui.toast(MainActivity.this, "已隐藏（可在 设置 → 其它 里恢复）");
                 }
             });
             Ui.pressable(bannerClose);
         }
-        applyWebBanner();
+        applyWebBanner(false);
 
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                if (adapter.isStack(position)) {
-                    // 同名设备摞着：点一下原地展开，再点一下收起
-                    adapter.toggleStack(position);
+                final String stackKey = adapter.stackKeyAt(position);
+                if (stackKey != null) {
+                    // 展开/收起都由适配器在同一个列表项内部做高度动画，不再增删列表行
+                    adapter.toggleStack(position, view);
                     return;
                 }
                 Peer p = adapter.getPeerAt(position);
                 if (p == null) return;
                 Intent i = new Intent(MainActivity.this, ChatActivity.class);
                 i.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
-                startActivity(i);
+                openChat(i);
             }
         });
         listView.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
@@ -519,11 +587,96 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         });
     }
 
-    /** 设备页底部「去工具页用网页版」的横幅：用户点过「不再显示」就收起。 */
-    private void applyWebBanner() {
-        android.view.View banner = findViewById(R.id.lan_tools_banner);
+    /**
+     * 设备页底部「去工具页用网页版」的横幅：用户点过「不再显示」就收起。
+     * 点击隐藏时用高度 + alpha 一起收起，列表吃进空间，「手动添加」平滑落到最底；
+     * 设置里恢复时则从上方滑出来。
+     */
+    private void applyWebBanner(boolean animate) {
+        final android.view.View banner = findViewById(R.id.lan_tools_banner);
         if (banner == null) return;
-        banner.setVisibility(core.prefs.hideWebBanner() ? View.GONE : View.VISIBLE);
+        if (bannerAnim != null) {
+            bannerAnim.cancel();
+            bannerAnim = null;
+        }
+        final boolean show = !core.prefs.hideWebBanner();
+        final android.view.View parent = (android.view.View) banner.getParent();
+        final android.view.ViewGroup.LayoutParams lp = banner.getLayoutParams();
+        final boolean nowVisible = banner.getVisibility() == View.VISIBLE;
+        final boolean calm = Motion.reduced(this);
+        if (!animate || calm || nowVisible == show || lp == null || parent == null) {
+            banner.animate().cancel();
+            banner.setVisibility(show ? View.VISIBLE : View.GONE);
+            banner.setAlpha(1f);
+            banner.setTranslationY(0f);
+            if (lp != null && lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                banner.setLayoutParams(lp);
+            }
+            return;
+        }
+        if (show) {
+            banner.setVisibility(View.VISIBLE);
+            banner.measure(android.view.View.MeasureSpec.makeMeasureSpec(parent.getWidth(),
+                            android.view.View.MeasureSpec.AT_MOST),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0,
+                            android.view.View.MeasureSpec.UNSPECIFIED));
+            final int fullH = banner.getMeasuredHeight();
+            lp.height = 0;
+            banner.setLayoutParams(lp);
+            banner.setAlpha(0f);
+            android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            bannerAnim = a;
+            a.setDuration(280L);
+            a.setInterpolator(Motion.EMPHASIZED_DECELERATE);
+            a.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(android.animation.ValueAnimator anim) {
+                    float f = (Float) anim.getAnimatedValue();
+                    lp.height = (int) (fullH * f);
+                    banner.setLayoutParams(lp);
+                    banner.setAlpha(Math.min(1f, f * 1.4f));
+                    banner.setTranslationY(Ui.dp(MainActivity.this, 8f) * (1f - f));
+                }
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator anim) {
+                    bannerAnim = null;
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    banner.setLayoutParams(lp);
+                    banner.setAlpha(1f);
+                    banner.setTranslationY(0f);
+                }
+            });
+            a.start();
+        } else {
+            final int fullH = banner.getHeight();
+            android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            bannerAnim = a;
+            a.setDuration(200L);
+            a.setInterpolator(Motion.EMPHASIZED_ACCELERATE);
+            a.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(android.animation.ValueAnimator anim) {
+                    float f = (Float) anim.getAnimatedValue();
+                    lp.height = (int) (fullH * (1f - f));
+                    banner.setLayoutParams(lp);
+                    banner.setAlpha(1f - f);
+                }
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator anim) {
+                    bannerAnim = null;
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    banner.setLayoutParams(lp);
+                    banner.setVisibility(View.GONE);
+                    banner.setAlpha(1f);
+                }
+            });
+            a.start();
+        }
     }
 
     // ---------------- P2P 页 ----------------
@@ -803,7 +956,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             @Override
             public void onClick(View v) {
                 core.prefs.setHideWebBanner(false);
-                applyWebBanner();
+                applyWebBanner(true);
                 refreshSettings();
                 Ui.toast(MainActivity.this, "已恢复设备页的网页版入口");
             }
@@ -1078,6 +1231,12 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private void applyNightMode(final int mode) {
         final int night = nightOf(mode);
+        if (Motion.reduced(this)) {
+            // 系统关了动画：直接切主题，不盖遮罩、不等淡出
+            AppCore.themeFadeIn = false;
+            AppCompatDelegate.setDefaultNightMode(night);
+            return;
+        }
         final android.view.ViewGroup decor =
                 (android.view.ViewGroup) getWindow().getDecorView();
         final View veil = new View(this);
@@ -1099,7 +1258,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 }
             }
         };
-        veil.animate().alpha(1f).setDuration(180).withEndAction(new Runnable() {
+        veil.animate().alpha(1f).setDuration(220)
+                .setInterpolator(Motion.EMPHASIZED)
+                .withEndAction(new Runnable() {
             @Override
             public void run() {
                 if (isFinishing() || isDestroyed()) return;
@@ -1156,7 +1317,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     }
 
     /**
-     * 分段控件动画：260ms + OvershootInterpolator(0.9) ≈ 弹簧 spatial-fast 的 +9% 过冲。
+     * 分段控件动画：SPRING_POP（约 +5% 过冲），到位后滑块与标签颜色一起停稳。
      * 用单一进度值同时驱动位移与颜色，和底部导航的手感保持一致。
      */
     private void animateThemeTo(final int target, final Runnable after) {
@@ -1166,9 +1327,15 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             return;
         }
         if (themeAnim != null) themeAnim.cancel();
+        if (Motion.reduced(this)) {
+            themeProgress = target;
+            applyThemeProgress(target);
+            if (after != null) after.run();
+            return;
+        }
         themeAnim = android.animation.ValueAnimator.ofFloat(themeProgress, target);
-        themeAnim.setDuration(260);
-        themeAnim.setInterpolator(new android.view.animation.OvershootInterpolator(0.18f));
+        themeAnim.setDuration(Motion.SPRING_POP.settleMs());
+        themeAnim.setInterpolator(Motion.SPRING_POP);
         themeAnim.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
             @Override
             public void onAnimationUpdate(android.animation.ValueAnimator a) {
@@ -1482,23 +1649,17 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                 editEncPass();
                 return;
             }
-            androidx.appcompat.app.AlertDialog dlgEnc =
-                    new androidx.appcompat.app.AlertDialog.Builder(this)
-                            .setTitle("开启传输加密")
-                            .setMessage("两台设备必须填同一个口令，否则连不上。"
-                                    + "对方版本太旧会直接连不上，不会退回不加密。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("开启", new android.content.DialogInterface.OnClickListener() {
-                                @Override
-                                public void onClick(android.content.DialogInterface d, int which) {
-                                    core.prefs.setEncEnabled(true);
-                                    updateDownloadSettings();
-                                    Ui.toast(MainActivity.this, "传输加密已开启");
-                                }
-                            })
-                            .create();
-            dlgEnc.show();
-            Ui.frameAlert(dlgEnc);
+            Ui.confirm(this, "开启传输加密",
+                    "两台设备必须填同一个口令，否则连不上。对方版本太旧会直接连不上，不会退回不加密。",
+                    "开启", new Ui.OnClick() {
+                        @Override
+                        public void onClick() {
+                            core.prefs.setEncEnabled(true);
+                            updateDownloadSettings();
+                            Ui.toast(MainActivity.this, "传输加密已开启");
+                        }
+                    },
+                    "取消", null);
             return;
         }
         core.prefs.setEncEnabled(false);
@@ -1805,7 +1966,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             segWrap.setAlpha(0.55f);
             segWrap.setTranslationY(Ui.dp(this, 6));
             segWrap.animate().alpha(1f).translationY(0f).setDuration(220)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .setInterpolator(Motion.EMPHASIZED_DECELERATE)
                     .start();
         }
     }
@@ -1845,34 +2006,85 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (tx < 0) tx = 0;
         if (tx > max) tx = max;
         segSlider.setTranslationX(tx);
+        // 液体胶囊：落在整页时静息（亮 0.22、不拉伸），滑到两页中间时被拉长 + 提亮。
+        // 只动 scale/translation，布局零开销。
+        boolean calm = Motion.reduced(this);
+        float nearest = Math.round(progress);
+        float mid = Math.min(0.5f, Math.abs(progress - nearest));
+        float stretch = calm ? 0f : Math.min(1f, mid * 2f);
+        segSlider.setScaleX(1f + 0.14f * stretch);
+        segSlider.setScaleY(1f + 0.045f * stretch);
+        segSlider.setLevel(0.22f + 0.55f * stretch);
+
+        applyPageDepth(progress, calm);
 
         int on = getResources().getColor(R.color.accent);
-        int off = getResources().getColor(R.color.text_faint);
+        int off = getResources().getColor(R.color.text_dim);
         android.view.ViewGroup g = (android.view.ViewGroup) segTabs;
         int idx = 0;
         for (int i = 0; i < g.getChildCount(); i++) {
             View tab = g.getChildAt(i);
             if (tab.getVisibility() == View.GONE) continue;
-            float t = Math.max(0f, 1f - Math.abs(progress - idx));
-            // 量化到 0.1：拖动时每像素都建 ColorFilter/Typeface 会让低端机明显掉帧
-            t = Math.round(t * 10f) / 10f;
-            int c = blendColor(off, on, t);
+            float rawT = Math.max(0f, 1f - Math.abs(progress - idx));
+            // 颜色/字重/图标着色量化到 0.1 并缓存：只有跨档位才重建 ColorFilter 与按需换字重；
+            // 位置/缩放每帧照常更新（便宜，且保证跟手）
+            int q = Math.round(rawT * 10f);
+            float t = q / 10f;
             try {
                 android.view.ViewGroup tg = (android.view.ViewGroup) tab;
                 ImageView icon = (ImageView) tg.getChildAt(0);
                 TextView label = (TextView) tg.getChildAt(1);
-                label.setTextColor(c);
-                icon.setColorFilter(c);
-                Boolean bold = (Boolean) label.getTag();
-                boolean wantBold = t > 0.5f;
-                if (bold == null || bold.booleanValue() != wantBold) {
-                    label.setTypeface(null, wantBold
-                            ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-                    label.setTag(Boolean.valueOf(wantBold));
+                // 选中图标随进度微微放大并上浮；按下时再叠加一个即时的按压放大（见 setupNavPressFeedback）
+                float press = keyOfNav(tab) == navPressKey ? navPressBoost : 0f;
+                icon.setScaleX(1f + 0.16f * rawT + press);
+                icon.setScaleY(1f + 0.16f * rawT + press);
+                icon.setTranslationY(-Ui.dp(this, 2f) * rawT);
+                Object tintTag = tab.getTag(R.id.tag_nav_tint);
+                if (tintTag == null || !tintTag.equals(Integer.valueOf(q))) {
+                    tab.setTag(R.id.tag_nav_tint, Integer.valueOf(q));
+                    int c = blendColor(off, on, t);
+                    icon.setAlpha(0.72f + 0.28f * t);
+                    label.setTextColor(c);
+                    icon.setColorFilter(c);
+                    boolean wantBold = t > 0.5f;
+                    Boolean bold = (Boolean) label.getTag();
+                    if (bold == null || bold.booleanValue() != wantBold) {
+                        label.setTypeface(null, wantBold
+                                ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                        label.setTag(Boolean.valueOf(wantBold));
+                    }
                 }
             } catch (Throwable ignored) {
             }
             idx++;
+        }
+    }
+
+    /**
+     * 分页深度：离中心越远的页越往后退（缩小 + 下沉），滑到中心时回到 1。
+     * 只动页根的 scale/translationY（合成属性），不压整页 alpha，滚动跟手、低端机也不掉帧。
+     */
+    private void applyPageDepth(float progress, boolean calm) {
+        if (!(pageRow instanceof ViewGroup)) return;
+        android.view.ViewGroup row = (android.view.ViewGroup) pageRow;
+        int rise = Ui.dp(this, 10);
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View page = row.getChildAt(i);
+            if (calm) {
+                page.setAlpha(1f);
+                page.setScaleX(1f);
+                page.setScaleY(1f);
+                page.setTranslationY(0f);
+                continue;
+            }
+            float off = Math.abs(progress - i);
+            if (off > 1f) off = 1f;
+            // 不整页压 alpha：API 19 上整页半透明会每帧走离屏层，拖到一半时两边内容也像发灰
+            page.setAlpha(1f);
+            float s = 1f - 0.055f * off;
+            page.setScaleX(s);
+            page.setScaleY(s);
+            page.setTranslationY(rise * off);
         }
     }
 
@@ -1891,23 +2103,109 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     private void showTab(int tab) {
         if (tab == TAB_P2P && !P2pGate.versionAllowed(this)) return;
+        int targetIndex = indexOfKey(tab);
+        if (tab == currentTab) {
+            // 已经在这一页 / 正在去这一页：不重新触发目标页的入场（避免半路重播导致闪一下）
+            return;
+        }
         core.prefs.setLastTab(tab);
         AppCore.lastTabMemory = tab;
         currentTab = tab;
         if (tab == TAB_TOOLS) refreshTools();
         if (pager != null) {
-            pager.setPage(indexOfKey(tab), true);
+            View target = pageOf(tab);
+            if (target != null && !Motion.reduced(this)) {
+                // 目标页一边滑进来，内容一边自下而上依次浮起；与 Pager 滑动的 340ms 重叠
+                Motion.revealPageQuick(target);
+            }
+            pager.setPage(targetIndex, true);
         } else {
             currentTab = tab;
         }
     }
 
+    /**
+     * 底部导航按压反馈：手指按下的同一刻图标放大，抬手用弹簧回弹。
+     * 放大由 applyNavProgress 统一写（选中态的 1.16 倍 + 按下的额外比例），
+     * 这样页面滑动时选中放大和按压回弹不会互相覆盖。
+     */
+    private void setupNavPressFeedback() {
+        View[] tabs = new View[]{navLan, navP2p, navTools, navSettings};
+        for (final View tab : tabs) {
+            if (tab == null) continue;
+            tab.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, android.view.MotionEvent e) {
+                    switch (e.getActionMasked()) {
+                        case android.view.MotionEvent.ACTION_DOWN:
+                            navPressKey = keyOfNav(tab);
+                            animateNavPress(0.12f, false);
+                            break;
+                        case android.view.MotionEvent.ACTION_UP:
+                        case android.view.MotionEvent.ACTION_CANCEL:
+                            if (navPressKey == keyOfNav(tab)) {
+                                animateNavPress(0f, true);
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                    return false;
+                }
+            });
+        }
+    }
+
+    /** 按下的放大要跟手（90ms 快起）；松开用 SPRING_POP 回弹并轻微过冲。 */
+    private void animateNavPress(final float target, boolean spring) {
+        android.animation.ValueAnimator old = navPressAnim;
+        navPressAnim = null;
+        if (old != null) {
+            try { old.cancel(); } catch (Throwable ignored) {}
+        }
+        if (Motion.reduced(this)) {
+            navPressBoost = target;
+            applyNavProgress(pageProgress());
+            return;
+        }
+        final android.animation.ValueAnimator a =
+                android.animation.ValueAnimator.ofFloat(navPressBoost, target);
+        a.setDuration(spring ? Motion.SPRING_POP.settleMs() : 90L);
+        a.setInterpolator(spring ? Motion.SPRING_POP : Motion.EASE_OUT);
+        a.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(android.animation.ValueAnimator anim) {
+                if (navPressAnim != a) return;
+                navPressBoost = (Float) anim.getAnimatedValue();
+                applyNavProgress(pageProgress());
+            }
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (navPressAnim != a) return;
+                navPressAnim = null;
+                navPressBoost = target;
+                applyNavProgress(pageProgress());
+            }
+        });
+        navPressAnim = a;
+        a.start();
+    }
+
     /** 某页停稳后：触发该页的数据刷新与 P2P 探测。 */
     private void onPageSettled(int page) {
         int key = keyOfIndex(page);
+        boolean firstSettle = settledPage < 0;
+        settledPage = page;
         currentTab = key;
         core.prefs.setLastTab(key);
         AppCore.lastTabMemory = key;
+        if (firstSettle && firstPageRevealPending) {
+            // 首次进场：整页内容依次浮起（preparePage 在布局前已经把子项藏好了）
+            firstPageRevealPending = false;
+            Motion.revealPage(pageOf(key));
+        }
         if (key == TAB_P2P) {
             if (Build.VERSION.SDK_INT < Const.MIN_P2P_API) {
                 // 滑动也能到 P2P 页：同样拦截并回退，绝不隐藏入口。
@@ -2015,6 +2313,10 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (themeAnim != null) {
             try { themeAnim.cancel(); } catch (Throwable ignored) {}
             themeAnim = null;
+        }
+        if (bannerAnim != null) {
+            try { bannerAnim.cancel(); } catch (Throwable ignored) {}
+            bannerAnim = null;
         }
         // ClipSync.listener 是静态字段，不主动停会一直持有这个已经销毁的 Activity，
         // 转屏后旧实例还在往信任设备推剪贴板
@@ -2260,7 +2562,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         long nowMs = System.currentTimeMillis();
         int online = 0;
         for (Peer p : peers) if (p.isOnline(nowMs)) online++;
-        tvCount.setText(getString(R.string.nearby_count, online));
+        String countText = getString(R.string.nearby_count, online);
+        if (!countText.equals(lastCountText)) {
+            boolean first = lastCountText == null;
+            lastCountText = countText;
+            tvCount.setText(countText);
+            // 在线数变化时轻弹一下，视线不用去盯数字也能察觉"有新设备了"
+            if (!first) Motion.pulse(tvCount, 1.14f);
+        }
         updateLanState();
     }
 
@@ -2322,24 +2631,26 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     /** 一个按钮承载三种添加入口：输地址 / 扫对方 / 给对方扫。 */
     private void manualMenu() {
         String[] items = new String[]{"扫对方屏幕上的二维码", "让对方扫我的二维码", "手动输入地址"};
-        androidx.appcompat.app.AlertDialog dlg =
-                new androidx.appcompat.app.AlertDialog.Builder(this)
-                        .setTitle("没看到对方？试试这几种办法")
-                        .setItems(items, new android.content.DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(android.content.DialogInterface d, int which) {
-                                if (which == 0) {
-                                    launchLanScanner();
-                                } else if (which == 1) {
-                                    showMyQrCode();
-                                } else {
-                                    manualAdd();
-                                }
-                            }
-                        })
-                        .create();
-        dlg.show();
-        Ui.frameAlert(dlg);
+        Ui.sheet(this, "没看到对方？试试这几种办法", items, new Ui.OnClick[]{
+                new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        launchLanScanner();
+                    }
+                },
+                new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        showMyQrCode();
+                    }
+                },
+                new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        manualAdd();
+                    }
+                }
+        });
     }
 
     private void launchLanScanner() {
@@ -2367,41 +2678,9 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             Ui.toast(this, "服务未启动，先打开局域网传输");
             return;
         }
-        final String payload = "lm1|" + core.prefs.deviceId() + "|" + ip + "|" + port
+        String payload = "lm1|" + core.prefs.deviceId() + "|" + ip + "|" + port
                 + "|" + core.prefs.nickname();
-        final android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
-        int pad = Ui.dp(this, 20);
-        wrap.setPadding(pad, pad, pad, pad);
-        final android.widget.ImageView iv = new android.widget.ImageView(this);
-        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                Ui.dp(this, 220), Ui.dp(this, 220));
-        lp.gravity = android.view.Gravity.CENTER;
-        iv.setLayoutParams(lp);
-        wrap.addView(iv);
-
-        final androidx.appcompat.app.AlertDialog dlg =
-                new androidx.appcompat.app.AlertDialog.Builder(this)
-                        .setTitle("让对方扫这个")
-                        .setView(wrap)
-                        .setMessage(ip + ":" + port)
-                        .setPositiveButton("完成", null)
-                        .create();
-        dlg.show();
-        Ui.frameAlert(dlg);
-        // 二维码在主线程生成会卡一两百毫秒，放后台
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final android.graphics.Bitmap bm = QrUtil.encode(payload, 720);
-                if (bm == null) return;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        iv.setImageBitmap(bm);
-                    }
-                });
-            }
-        }, "lanmesh-qr").start();
+        Ui.showQr(this, "让对方扫这个", ip + ":" + port, payload, "完成", null);
     }
 
     private void handleLanScan(String text) {
@@ -2481,7 +2760,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
     private void showPeerInfo(final Peer p) {
         String msg = p.displayName() + "\n设备编号：" + p.shortId()
                 + "\n地址：" + p.address()
-                + "\n来源：" + p.source
+                + "\n来源：" + p.connLabel()
                 + "\n状态：" + (p.isOnline(System.currentTimeMillis()) ? "在线" : "离线")
                 + "\n信任：" + (p.trusted ? "已信任" : "未信任");
         Ui.confirm(this, "设备信息", msg,
@@ -2765,17 +3044,17 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
         boolean idle = P2pManager.ST_IDLE.equals(st);
         if (idle) {
-            tvP2pState.setVisibility(View.GONE);
+            showCollapsible(tvP2pState, false);
         } else {
-            tvP2pState.setVisibility(View.VISIBLE);
             tvP2pState.setText(p2pStateTitle(st)
                     + (mgr.detail().length() > 0 ? "\n" + mgr.detail() : ""));
+            showCollapsible(tvP2pState, true);
         }
         btnP2pClose.setVisibility(idle ? View.GONE : View.VISIBLE);
         // 连接日志只在失败时露出来：平时它是满屏看不懂的英文，会把人吓走
         android.view.View logSec = findViewById(R.id.p2p_log_section);
         if (logSec != null) {
-            logSec.setVisibility(P2pManager.ST_FAILED.equals(st) ? View.VISIBLE : View.GONE);
+            showCollapsible(logSec, P2pManager.ST_FAILED.equals(st));
         }
 
         boolean offerReady = P2pManager.ST_OFFER_READY.equals(st);
@@ -2785,7 +3064,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
         btnP2pAnswer.setVisibility(offerReady ? View.VISIBLE : View.GONE);
         btnP2pShowCode.setVisibility(offerReady || answerReady ? View.VISIBLE : View.GONE);
-        p2pSendBar.setVisibility(connected ? View.VISIBLE : View.GONE);
+        showCollapsible(p2pSendBar, connected);
         btnP2pOffer.setEnabled(!connecting);
         btnP2pJoin.setEnabled(!connecting);
         btnP2pOffer.setAlpha(connecting ? 0.5f : 1f);
@@ -2853,7 +3132,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (code == null || code.length() == 0) return;
         if (isFinishing() || isDestroyed()) return;
         dismissSignalDialog(); // 连点两次/邀请码→应答码：先关旧的，别叠窗
-        final android.app.Dialog d = new android.app.Dialog(this, R.style.DarkDialogTheme);
+        final android.app.Dialog d = Ui.newDialog(this);
         dlgSignal = d;
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         d.setContentView(R.layout.dialog_signal);
@@ -2878,6 +3157,14 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
                             dlgSignalBmp = bmp;
                             qr.setImageBitmap(bmp);
                             qr.setVisibility(View.VISIBLE);
+                            if (!Motion.reduced(MainActivity.this)) {
+                                qr.setAlpha(0f);
+                                qr.setScaleX(0.82f);
+                                qr.setScaleY(0.82f);
+                                qr.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                                        .setDuration(Motion.SPRING_POP.settleMs())
+                                        .setInterpolator(Motion.SPRING_POP).start();
+                            }
                         } else {
                             qr.setVisibility(View.GONE);
                         }
@@ -3062,10 +3349,10 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
 
     // ---------------- 工具页 ----------------
 
-    private ListView histList;
+    private LinearLayout histRows;
     private HistoryAdapter histAdapter;
-    private android.widget.Switch swToolsDav;
-    private android.widget.Switch swToolsClip;
+    private com.jiuyue.lanmesh.ui.AnimSwitch swToolsDav;
+    private com.jiuyue.lanmesh.ui.AnimSwitch swToolsClip;
     private boolean updatingTools;
     /** 用户点了 WebDAV 开关、被我们送去「所有文件访问」授权页，回来后接着开启。 */
     private boolean davPendingEnable = false;
@@ -3135,7 +3422,16 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             });
         }
 
-        swToolsDav = (android.widget.Switch) pageTools.findViewById(R.id.sw_tools_dav);
+        swToolsDav = (com.jiuyue.lanmesh.ui.AnimSwitch) pageTools.findViewById(R.id.sw_tools_dav);
+        android.view.View rowDav = pageTools.findViewById(R.id.row_tools_dav);
+        if (rowDav != null) {
+            rowDav.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (swToolsDav != null) swToolsDav.toggle();
+                }
+            });
+        }
         if (swToolsDav != null) {
             swToolsDav.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
                 @Override
@@ -3170,7 +3466,16 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             Ui.pressable(davPw);
         }
 
-        swToolsClip = (android.widget.Switch) pageTools.findViewById(R.id.sw_tools_clip);
+        swToolsClip = (com.jiuyue.lanmesh.ui.AnimSwitch) pageTools.findViewById(R.id.sw_tools_clip);
+        android.view.View rowClip = pageTools.findViewById(R.id.row_tools_clip);
+        if (rowClip != null) {
+            rowClip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (swToolsClip != null) swToolsClip.toggle();
+                }
+            });
+        }
         if (swToolsClip != null) {
             swToolsClip.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
                 @Override
@@ -3199,37 +3504,32 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             });
         }
 
-        histList = (ListView) pageTools.findViewById(R.id.lv_tools_hist);
-        if (histList != null) {
-            histAdapter = new HistoryAdapter(this, new java.util.ArrayList<History.Entry>());
-            histList.setAdapter(histAdapter);
-            histList.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
-                @Override
-                public void onItemClick(android.widget.AdapterView<?> p, View v, int pos, long id) {
-                    History.Entry e = (History.Entry) p.getItemAtPosition(pos);
-                    if (e == null) return;
-                    if (e.dir == History.DIR_RECV && e.ok && e.localPath != null) {
-                        openAnyPath(e.localPath);
-                    } else if (e.dir == History.DIR_SEND && e.peerId != null) {
-                        resendEntry(e);
-                    }
-                }
-            });
-            histList.setOnItemLongClickListener(new android.widget.AdapterView.OnItemLongClickListener() {
-                @Override
-                public boolean onItemLongClick(android.widget.AdapterView<?> p, View v, int pos, long id) {
-                    final History.Entry e = (History.Entry) p.getItemAtPosition(pos);
-                    if (e == null) return false;
-                    com.jiuyue.lanmesh.ui.Ui.alert(MainActivity.this, "删除这条记录？", null, "删除", new com.jiuyue.lanmesh.ui.Ui.OnClick() {
+        histRows = (LinearLayout) pageTools.findViewById(R.id.hist_rows);
+        if (histRows != null) {
+            histAdapter = new HistoryAdapter(this, new java.util.ArrayList<History.Entry>(),
+                    new HistoryAdapter.OnHistoryAction() {
                         @Override
-                        public void onClick() {
-                            History.remove(MainActivity.this, e.ts);
-                            refreshTools();
+                        public void onItemClick(History.Entry e) {
+                            if (e == null) return;
+                            if (e.dir == History.DIR_RECV && e.ok && e.localPath != null) {
+                                openAnyPath(e.localPath);
+                            } else if (e.dir == History.DIR_SEND && e.peerId != null) {
+                                resendEntry(e);
+                            }
+                        }
+
+                        @Override
+                        public void onItemLongClick(final History.Entry e) {
+                            if (e == null) return;
+                            com.jiuyue.lanmesh.ui.Ui.alert(MainActivity.this, "删除这条记录？", null, "删除", new com.jiuyue.lanmesh.ui.Ui.OnClick() {
+                                @Override
+                                public void onClick() {
+                                    History.remove(MainActivity.this, e.ts);
+                                    refreshTools();
+                                }
+                            });
                         }
                     });
-                    return true;
-                }
-            });
         }
     }
 
@@ -3259,13 +3559,13 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             // 这一行密码两处都用：WebDAV（映射驱动器）和网页端的「文件」页。
             // 所以网页端开着就要显示，不能只在 WebDAV 开启时才露出来——
             // 否则网页端让人去「工具」页找密码，那儿却没有。
-            davPw.setVisibility((core.prefs.webdavEnabled() || isWebRunning()) ? View.VISIBLE : View.GONE);
+            showCollapsible(davPw, core.prefs.webdavEnabled() || isWebRunning());
             davPw.setText("密码：" + core.prefs.webdavPassword() + " · 点一下可以改");
         }
         android.widget.TextView davHint = (android.widget.TextView) pageTools.findViewById(R.id.tv_tools_dav_hint);
         if (davHint != null) {
             // 不开启时说明收起来，页面只留一行开关，清爽
-            davHint.setVisibility(core.prefs.webdavEnabled() ? View.VISIBLE : View.GONE);
+            showCollapsible(davHint, core.prefs.webdavEnabled());
             boolean allFiles = Build.VERSION.SDK_INT < 30
                     || android.os.Environment.isExternalStorageManager();
             if (allFiles) {
@@ -3285,7 +3585,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
         android.view.View clipHint = pageTools.findViewById(R.id.tv_tools_clip_hint);
         if (clipHint != null) {
-            clipHint.setVisibility(core.prefs.clipSyncEnabled() ? View.VISIBLE : View.GONE);
+            showCollapsible(clipHint, core.prefs.clipSyncEnabled());
         }
         updatingTools = true;
         if (swToolsWeb != null) swToolsWeb.setChecked(isWebRunning());
@@ -3295,9 +3595,75 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         if (histAdapter != null) {
             java.util.List<History.Entry> data = History.list(this);
             histAdapter.setData(data);
+            boolean emptyHist = data.isEmpty();
+            if (histRows != null) {
+                histRows.removeAllViews();
+                if (!emptyHist) {
+                    histRows.setVisibility(View.VISIBLE);
+                    for (int i = 0; i < data.size(); i++) {
+                        View row = histAdapter.getView(i, null, histRows);
+                        Ui.pressable(row);
+                        histRows.addView(row);
+                    }
+                } else {
+                    histRows.setVisibility(View.GONE);
+                }
+            }
             View empty = pageTools.findViewById(R.id.tv_tools_hist_empty);
-            if (empty != null) empty.setVisibility(data.isEmpty() ? View.VISIBLE : View.GONE);
-            if (histList != null) histList.setVisibility(data.isEmpty() ? View.GONE : View.VISIBLE);
+            if (empty != null) {
+                if (emptyHist && empty.getVisibility() != View.VISIBLE) {
+                    empty.setVisibility(View.VISIBLE);
+                    if (Motion.reduced(this)) {
+                        empty.setAlpha(1f);
+                        empty.setTranslationY(0f);
+                    } else {
+                        Motion.reveal(empty, 0L, 6f);
+                    }
+                } else if (!emptyHist) {
+                    empty.animate().cancel();
+                    empty.setVisibility(View.GONE);
+                    empty.setAlpha(1f);
+                    empty.setTranslationY(0f);
+                }
+            }
+            android.view.View clearHist = pageTools.findViewById(R.id.btn_tools_hist_clear);
+            if (clearHist != null) {
+                if (emptyHist) {
+                    clearHist.animate().cancel();
+                    clearHist.setVisibility(View.GONE);
+                    clearHist.setAlpha(1f);
+                } else if (clearHist.getVisibility() != View.VISIBLE) {
+                    clearHist.setVisibility(View.VISIBLE);
+                    if (Motion.reduced(this)) {
+                        clearHist.setAlpha(1f);
+                    } else {
+                        clearHist.setAlpha(0f);
+                        clearHist.animate().alpha(1f).setDuration(220L)
+                                .setInterpolator(Motion.EMPHASIZED_DECELERATE).start();
+                    }
+                }
+            }
+        }
+    }
+
+    /** 工具页开关下面的说明/密码行：展开时轻轻浮起，收起时直接让位给下方内容。 */
+    private void showCollapsible(android.view.View v, boolean show) {
+        if (v == null) return;
+        if (show) {
+            if (v.getVisibility() != View.VISIBLE) {
+                v.setVisibility(View.VISIBLE);
+                if (Motion.reduced(this)) {
+                    v.setAlpha(1f);
+                    v.setTranslationY(0f);
+                } else {
+                    Motion.reveal(v, 0L, 6f);
+                }
+            }
+        } else if (v.getVisibility() != View.GONE) {
+            v.animate().cancel();
+            v.setVisibility(View.GONE);
+            v.setAlpha(1f);
+            v.setTranslationY(0f);
         }
     }
 
@@ -3371,42 +3737,7 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
             Ui.toast(this, "网页端没在运行，先打开局域网传输");
             return;
         }
-        final android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
-        int pad = Ui.dp(this, 20);
-        wrap.setPadding(pad, pad, pad, pad);
-        final android.widget.ImageView iv = new android.widget.ImageView(this);
-        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                Ui.dp(this, 220), Ui.dp(this, 220));
-        lp.gravity = android.view.Gravity.CENTER;
-        iv.setLayoutParams(lp);
-        wrap.addView(iv);
-        androidx.appcompat.app.AlertDialog dlg = new androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("手机浏览器扫这个")
-                .setView(wrap)
-                .setMessage(url)
-                .setPositiveButton("关闭", null)
-                .create();
-        dlg.show();
-        Ui.frameAlert(dlg);
-        // 220dp 的二维码在主线程画要一两百毫秒，低端机会明显顿一下
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final android.graphics.Bitmap bm;
-                try {
-                    bm = QrUtil.encode(url, Ui.dp(MainActivity.this, 220));
-                } catch (Throwable t) {
-                    return;
-                }
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (isFinishing() || isDestroyed()) return;
-                        iv.setImageBitmap(bm);
-                    }
-                });
-            }
-        }, "lanmesh-qr").start();
+        Ui.showQr(this, "手机浏览器扫这个", url, url, "关闭", null);
     }
 
     /** 剪贴板同步开关。只推给已信任且在线的设备，不广播给本网段任何人。 */
@@ -3499,6 +3830,11 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
         Intent i = new Intent(this, ChatActivity.class);
         i.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
+        openChat(i);
+    }
+
+    /** 打开聊天页统一走这里：系统窗口动画已关，ChatActivity 自己负责整页右滑推入。 */
+    private void openChat(Intent i) {
         startActivity(i);
     }
 
@@ -3602,21 +3938,20 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         }
         String[] names = new String[online.size()];
         for (int i = 0; i < online.size(); i++) names[i] = online.get(i).displayName();
-        androidx.appcompat.app.AlertDialog dlg = new androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("把这段文字发给")
-                .setItems(names, new android.content.DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(android.content.DialogInterface d, int which) {
-                        Peer p = online.get(which);
-                        Intent i = new Intent(MainActivity.this, ChatActivity.class);
-                        i.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
-                        i.putExtra(ChatActivity.EXTRA_DRAFT_TEXT, text);
-                        startActivity(i);
-                    }
-                })
-                .create();
-        dlg.show();
-        Ui.frameAlert(dlg);
+        Ui.OnClick[] cbs = new Ui.OnClick[online.size()];
+        for (int i = 0; i < online.size(); i++) {
+            final Peer p = online.get(i);
+            cbs[i] = new Ui.OnClick() {
+                @Override
+                public void onClick() {
+                    Intent i2 = new Intent(MainActivity.this, ChatActivity.class);
+                    i2.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
+                    i2.putExtra(ChatActivity.EXTRA_DRAFT_TEXT, text);
+                    openChat(i2);
+                }
+            };
+        }
+        Ui.sheet(this, "把这段文字发给", names, cbs);
     }
 
     private boolean hasPendingShare() {
@@ -3650,30 +3985,30 @@ public class MainActivity extends AppCompatActivity implements Bus.Listener {
         final String[] names = new String[online.size() + 1];
         for (int i = 0; i < online.size(); i++) names[i] = online.get(i).displayName();
         names[online.size()] = "全部 " + online.size() + " 台设备一起发";
-        androidx.appcompat.app.AlertDialog dlgShare = new androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("发送 " + files.length + " 个文件到")
-                .setItems(names, new android.content.DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(android.content.DialogInterface d, int which) {
-                        if (which >= online.size()) {
-                            broadcastFiles(online, files);
-                            return;
-                        }
-                        Peer p = online.get(which);
-                        java.util.ArrayList<String> paths = new java.util.ArrayList<String>();
-                        for (File f : files) paths.add(f.getAbsolutePath());
-                        Intent i = new Intent(MainActivity.this, ChatActivity.class);
-                        i.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
-                        i.putStringArrayListExtra(ChatActivity.EXTRA_SEND_FILES, paths);
-                        startActivity(i);
-                    }
-                })
-                // 选中设备后由发送侧负责这些临时文件，这里绝不能删：
-                // ChatActivity 是延迟 700ms 才去读的，广播也是异步起的线程，
-                // 原来 dismiss 里一律删光，导致分享发送 100% 发不出去
-                .create();
-        dlgShare.show();
-        Ui.frameAlert(dlgShare);
+        Ui.OnClick[] cbs = new Ui.OnClick[names.length];
+        for (int i = 0; i < online.size(); i++) {
+            final Peer p = online.get(i);
+            cbs[i] = new Ui.OnClick() {
+                @Override
+                public void onClick() {
+                    java.util.ArrayList<String> paths = new java.util.ArrayList<String>();
+                    for (File f : files) paths.add(f.getAbsolutePath());
+                    Intent i2 = new Intent(MainActivity.this, ChatActivity.class);
+                    i2.putExtra(ChatActivity.EXTRA_PEER_ID, p.deviceId);
+                    i2.putStringArrayListExtra(ChatActivity.EXTRA_SEND_FILES, paths);
+                    openChat(i2);
+                }
+            };
+        }
+        cbs[online.size()] = new Ui.OnClick() {
+            @Override
+            public void onClick() {
+                broadcastFiles(online, files);
+            }
+        };
+        // 选中设备后由发送侧负责这些临时文件，这里绝不能删：
+        // ChatActivity 是延迟 700ms 才去读的，广播也是异步起的线程
+        Ui.sheet(this, "发送 " + files.length + " 个文件到", names, cbs);
     }
 
     @Override

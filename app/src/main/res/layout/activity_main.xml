@@ -71,11 +71,10 @@
             android:background="@drawable/bg_nav"
             android:padding="5dp">
 
-            <View
+            <com.jiuyue.lanmesh.ui.NavPill
                 android:id="@+id/nav_slider"
                 android:layout_width="96dp"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_nav_active" />
+                android:layout_height="match_parent" />
 
             <LinearLayout
                 android:id="@+id/seg_tabs"
@@ -108,7 +107,7 @@
                         android:layout_marginTop="3dp"
                         android:text="@string/tab_lan"
                         android:textColor="@color/nav_text"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -136,7 +135,7 @@
                         android:layout_marginTop="3dp"
                         android:text="@string/tab_p2p"
                         android:textColor="@color/nav_text"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -164,7 +163,7 @@
                         android:layout_marginTop="3dp"
                         android:text="@string/tab_tools"
                         android:textColor="@color/nav_text"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -192,7 +191,7 @@
                         android:layout_marginTop="3dp"
                         android:text="@string/tab_settings"
                         android:textColor="@color/nav_text"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
         </FrameLayout>

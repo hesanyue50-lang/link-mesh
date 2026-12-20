@@ -78,6 +78,7 @@
             android:name=".ui.ChatActivity"
             android:exported="false"
             android:launchMode="singleTop"
+            android:theme="@style/ChatTheme"
             android:windowSoftInputMode="adjustResize" />
 
         <activity

@@ -66,8 +66,13 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
     private ListView listView;
     private EditText input;
     private TextView status;
+    private TextView btnSend;
+    private View chatRoot;
+    private boolean closing;
 
     private String pendingMime;
+    /** onCreate 已经带入场动画载入过消息，紧接着的第一次 onResume 不要重载把动画抹掉。 */
+    private boolean skipFirstResumeReload = true;
 
     // ---------------- 多文件串行发送队列 ----------------
     // 一次连接上同一时刻只能跑一个文件（对端也是"单文件会话"），所以多选之后
@@ -117,6 +122,11 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_chat);
+        chatRoot = findViewById(R.id.chat_root);
+        if (savedInstanceState == null && !Motion.reduced(this)) {
+            // 窗口是透明的，根视图先放到屏幕右边（不透明），再由 onResume 滑入
+            chatRoot.setTranslationX(getResources().getDisplayMetrics().widthPixels);
+        }
         core = AppCore.get(this);
         Ui.applyEdgeToEdge(this, findViewById(R.id.chat_root));
         peerId = getIntent().getStringExtra(EXTRA_PEER_ID);
@@ -141,13 +151,17 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
 
         status = (TextView) findViewById(R.id.tv_status);
         input = (EditText) findViewById(R.id.et_input);
+        btnSend = (TextView) findViewById(R.id.btn_send);
         listView = (ListView) findViewById(R.id.list_messages);
         adapter = new MessageAdapter(this);
         adapter.setPeer(peer);
         listView.setAdapter(adapter);
+        Ui.pressRowList(listView);
+        View chatEmpty = findViewById(R.id.tv_chat_empty);
+        if (chatEmpty != null) listView.setEmptyView(chatEmpty);
         if (peer != null) {
             ((TextView) findViewById(R.id.tv_peer_name)).setText(peer.displayName());
-            adapter.setData(core.messages.load(peer.deviceId));
+            adapter.setDataAnimated(core.messages.load(peer.deviceId));
         }
 
         // 分享进来的文件：界面铺好之后再发，否则进度条找不到宿主
@@ -173,13 +187,27 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         findViewById(R.id.btn_back).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
+                closeChat();
             }
         });
-        findViewById(R.id.btn_send).setOnClickListener(new View.OnClickListener() {
+        btnSend.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 sendText();
+            }
+        });
+        updateSendAffordance(input.getText() != null
+                && input.getText().toString().trim().length() > 0);
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                updateSendAffordance(s != null && s.toString().trim().length() > 0);
             }
         });
         findViewById(R.id.btn_more).setOnClickListener(new View.OnClickListener() {
@@ -230,21 +258,96 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
                 }
             }
         });
+        // 所有可点的按钮统一按压缩放
+        Ui.pressAll(findViewById(R.id.chat_root));
+    }
+
+    /**
+     * 发送键的"有字才亮"：空输入时暗一点，一打字立刻回到全亮并弹一下；
+     * 只是视觉反馈，点击仍走 sendText() 里的空串判断。
+     */
+    private void updateSendAffordance(boolean hasText) {
+        if (btnSend == null) return;
+        float target = hasText ? 1f : 0.5f;
+        btnSend.setEnabled(hasText);
+        if (Motion.reduced(this)) {
+            btnSend.animate().cancel();
+            btnSend.setAlpha(target);
+            return;
+        }
+        if (Math.abs(btnSend.getAlpha() - target) < 0.01f) return;
+        btnSend.animate().cancel();
+        if (hasText) {
+            btnSend.animate().alpha(1f).setDuration(140L)
+                    .setInterpolator(Motion.EASE_OUT).start();
+            Motion.pulse(btnSend, 1.12f);
+        } else {
+            btnSend.animate().alpha(target).setDuration(200L)
+                    .setInterpolator(Motion.EMPHASIZED_DECELERATE).start();
+        }
+    }
+
+    private void closeChat() {
+        if (isFinishing() || closing) return;
+        closing = true;
+        float width = getResources().getDisplayMetrics().widthPixels;
+        if (chatRoot == null || Motion.reduced(this)
+                || chatRoot.getTranslationX() >= width * 0.99f) {
+            finish();
+            return;
+        }
+        chatRoot.animate().cancel();
+        chatRoot.animate()
+                .translationX(width)
+                .setDuration(240L)
+                .setInterpolator(Motion.EMPHASIZED_ACCELERATE)
+                .withEndAction(new Runnable() {
+                    @Override public void run() {
+                        finish();
+                    }
+                })
+                .start();
+    }
+
+    private void startEnterAnimation() {
+        if (closing || chatRoot == null || chatRoot.getTranslationX() <= 0f) return;
+        chatRoot.animate().cancel();
+        chatRoot.animate()
+                .translationX(0f)
+                .setDuration(300L)
+                .setInterpolator(Motion.EMPHASIZED_DECELERATE)
+                .start();
+    }
+
+    @Override
+    public void onBackPressed() {
+        closeChat();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (!closing && chatRoot != null && chatRoot.getTranslationX() > 0f) {
+            chatRoot.post(new Runnable() {
+                @Override public void run() {
+                    startEnterAnimation();
+                }
+            });
+        }
         Bus.register(this);
         updateStatus();
         // Bus 是"派发时才快照监听者"，onPause 期间的事件直接丢掉。
         // 不同步一次的话：传输在后台跑完，回来进度条还停在离开那一刻；
         // 期间对方发来的文件也完全不显示，必须退出重进才冒出来。
         if (peer != null && adapter != null) {
+            if (skipFirstResumeReload) {
+                skipFirstResumeReload = false;
+            } else {
             try {
                 adapter.setData(core.messages.load(peer.deviceId));
                 scrollToBottom();
             } catch (Throwable ignored) {
+            }
             }
         }
         replayPendingFileRequests();
@@ -314,22 +417,6 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         if (peer != null) {
             ((TextView) findViewById(R.id.tv_peer_name)).setText(peer.displayName());
         }
-    }
-
-    /** 新消息轻轻的"上浮 + 淡入"，避免列表硬跳。 */
-    private void animateLastItem() {
-        listView.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                int last = listView.getChildCount() - 1;
-                if (last < 0) return;
-                View v = listView.getChildAt(last);
-                if (v == null) return;
-                v.setAlpha(0f);
-                v.setTranslationY(Ui.dp(ChatActivity.this, 18));
-                v.animate().alpha(1f).translationY(0f).setDuration(220).start();
-            }
-        }, 40);
     }
 
     private void scrollToBottom() {
@@ -1003,7 +1090,7 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
 
     /** 文件长按弹窗：文件名 / 路径 / 在文件管理中打开 / 删除文件和记录，点外部取消。 */
     private void showFileSheet(final ChatMessage m) {
-        final Dialog d = new Dialog(this, R.style.DarkDialogTheme);
+        final Dialog d = Ui.newDialog(this);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         d.setContentView(R.layout.dialog_file);
         d.setCanceledOnTouchOutside(true);
@@ -1024,8 +1111,12 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
                 btnExtract.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        d.dismiss();
-                        confirmExtract(m, zipFile);
+                        Ui.dismissThen(d, new Ui.OnClick() {
+                            @Override
+                            public void onClick() {
+                                confirmExtract(m, zipFile);
+                            }
+                        });
                     }
                 });
             }
@@ -1033,22 +1124,34 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
         d.findViewById(R.id.dlg_file_open).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                d.dismiss();
-                openWithChooser(m);
+                Ui.dismissThen(d, new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        openWithChooser(m);
+                    }
+                });
             }
         });
         d.findViewById(R.id.dlg_file_locate).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                d.dismiss();
-                openInFileManager(m);
+                Ui.dismissThen(d, new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        openInFileManager(m);
+                    }
+                });
             }
         });
         d.findViewById(R.id.dlg_file_delete).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                d.dismiss();
-                confirmDeleteFile(m);
+                Ui.dismissThen(d, new Ui.OnClick() {
+                    @Override
+                    public void onClick() {
+                        confirmDeleteFile(m);
+                    }
+                });
             }
         });
         d.findViewById(R.id.dlg_file_cancel).setOnClickListener(new View.OnClickListener() {
@@ -1440,7 +1543,6 @@ public class ChatActivity extends AppCompatActivity implements Bus.Listener {
             if (peer != null && peer.deviceId.equals(m.peerDeviceId)) {
                 adapter.add(m);
                 scrollToBottom();
-                animateLastItem();
             }
         } else if (Bus.MESSAGE_UPDATED.equals(type) && payload instanceof ChatMessage) {
             ChatMessage m = (ChatMessage) payload;

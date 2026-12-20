@@ -8,6 +8,7 @@
     android:paddingBottom="8dp">
 
     <LinearLayout
+        android:id="@+id/stack_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_peer_card"
@@ -68,6 +69,7 @@
     </LinearLayout>
 
     <View
+        android:id="@+id/view_stack_edge1"
         android:layout_width="match_parent"
         android:layout_height="5dp"
         android:layout_marginLeft="14dp"
@@ -75,9 +77,21 @@
         android:background="@drawable/bg_stack_edge" />
 
     <View
+        android:id="@+id/view_stack_edge2"
         android:layout_width="match_parent"
         android:layout_height="5dp"
         android:layout_marginLeft="28dp"
         android:layout_marginRight="28dp"
         android:background="@drawable/bg_stack_edge" />
+
+    <!-- 展开后设备子行装在这里：高度从 0 长到自然高度，外层整行跟着平滑推开 -->
+    <LinearLayout
+        android:id="@+id/stack_children"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:clipChildren="true"
+        android:clipToPadding="true"
+        android:orientation="vertical"
+        android:paddingTop="8dp"
+        android:visibility="gone" />
 </LinearLayout>
